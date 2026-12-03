@@ -8,7 +8,7 @@
 
 Covers the full lifecycle of computer assets from stock-in to retirement, with visual dashboards, fine-grained access control, and complete audit trails.
 
-[![Version](https://img.shields.io/badge/version-1.6.4-blue.svg)](https://github.com/Zzgj/ComputerAsset)
+[![Version](https://img.shields.io/badge/version-1.6.5-blue.svg)](https://github.com/Zzgj/ComputerAsset)
 [![License](https://img.shields.io/badge/license-ISC-green.svg)](https://opensource.org/licenses/ISC)
 [![Node](https://img.shields.io/badge/node-%3E%3D20.19.0-brightgreen.svg)](https://nodejs.org/)
 [![Vue](https://img.shields.io/badge/Vue-3.5-4FC08D.svg?logo=vue.js)](https://vuejs.org/)
@@ -386,6 +386,7 @@ The system includes three built-in roles; actual authorization is based on permi
 | User Management / Role Management / System Config / Data Backup | ✅ | ✅ | ❌ |
 | Delete Assets / Clear Manual History | ✅ | ✅ (requires `assets.delete`) | ❌ |
 | Batch Management (create/edit/delete) | ✅ | ✅ (requires `batches.manage`) | ❌ |
+| Transfer Undo (separate permission since v1.6.5) | ✅ | ✅ (requires `operations.transfer_undo`) | ❌ |
 | Edit Key Asset Info (ID / Serial No / Brand etc.) | ✅ (requires secondary confirmation) | ✅ | ❌ |
 
 ---
@@ -444,6 +445,51 @@ Before importing, the system performs a pre-validation showing detected count, i
 ---
 
 ## Changelog
+
+### v1.6.5
+
+> Released 2026-12-03 ｜ Includes new features plus fixes from three rounds of adversarial code review
+
+**New Features**
+- Transfer undo now has its own permission `operations.transfer_undo`, configurable per role on the Roles page
+- Dashboard flow-statistics chart with a custom date range: daily detail for spans of 31 days or less, monthly aggregation beyond that, always with a trailing "Total" column; defaults to the last 30 days
+- Records export rebuilt to the template layout, adding a device-type column and Excel styling (merged centred title, blue header row, borders, total row)
+- Export now uses `xlsx-js-style` for full cell styling support
+- Signature links now carry an HMAC anti-enumeration token; requests without a valid token are rejected, preventing record-ID walking
+- Excel import results are now graded: created / overwritten existing / skipped as duplicate, with an explicit warning when existing assets are overwritten
+
+**Critical Fixes**
+- Date filter boundary: records after 08:00 on the end date were missing entirely (`new Date('YYYY-MM-DD')` parses as UTC). Now parsed as local calendar days with an exclusive next-day upper bound
+- Production startup crash: `pnpm start` / `node dist/server.js` exited immediately due to a missing `@prisma/client-runtime-utils` dependency, a problem the `tsx` dev path never surfaced
+- Excel campus scope bypass: import and export ignored campus scope entirely, letting restricted accounts read and write other campuses; import could also create new campuses out of thin air
+- Signature endpoint exposure: the signature-record endpoint had no auth and used auto-increment IDs, exposing employee names, departments and asset codes to anonymous callers
+- Log action filter over-matching: fuzzy matching pulled in unrelated actions ("调拨" also matched "调拨通知已读"); switched to exact matching
+- Export serial number: the "序号" column emitted a millisecond timestamp instead of an incrementing number
+- Broken log filter options: five frontend options did not match the backend action names (e.g. "出库" vs "出库（直接领用）") and always returned zero rows after switching to exact matching
+- Duplicate import rollback: re-importing the same file failed the whole batch on a unique request-ID conflict; now skips row by row and reports the reason
+- Invisible empty batches: newly created batches never appeared in the list, making it impossible to add assets to them
+- Signature link missing token: the "copy signature link" action on the asset detail page produced a link without a token that was rejected on open
+- Missing permissions: the operations-admin role lacked "Excel import" and "Delete asset", so imports returned 403
+- Silent unknown-category fallback: an invalid log category skipped filtering and returned every log
+- Batch campus isolation: batch list and detail exposed assets from other campuses
+- Transfer-undo consistency: after undoing a transfer, the asset's holder name and employee ID disagreed
+- Missing import audit trail: Excel imports wrote no operation log, making them untraceable
+- Missing import idempotency: random request IDs meant the same file could not be de-duplicated
+- Log combined filter: category plus device type always returned zero rows; the UI now disables the incompatible combination with a hint
+
+**Other Fixes**
+- Transfer undo now branches on asset status (`in_use` / `pending_confirmation`) instead of `proofImage`
+- Transfer undo rewrites the original `transfer` record as `transfer_undo`, so flow history shows "撤销调拨" and hides the undo button
+- Transfer undo operation log now carries a `description` field explaining what was undone
+- Duplicate-undo detection now checks whether the latest record's action is already `transfer_undo`
+- Roles page UI: removed the floating "description" tag; descriptions now render under the permission name and stay aligned
+- `upgrade.bat` fixed a server-side crash caused by double `^^` escaping
+- Upgrade tool exe published to the GitHub repository
+
+**Code Quality**
+- Removed 11 unused imports, variables and dead functions
+- Typed the log and import pages, eliminating several `any` usages
+- Added 22 unit tests (13 for date boundaries, 9 for signature tokens); backend total 28 → 50
 
 ### v1.6.4
 

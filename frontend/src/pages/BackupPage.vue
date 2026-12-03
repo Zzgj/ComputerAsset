@@ -64,9 +64,7 @@ async function download(name: string) {
   try {
     const token = localStorage.getItem('token')
     const res = await fetch(`${getApiBaseURL()}/api/backup/download/${encodeURIComponent(name)}`, {
-      headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
+      headers: (token ? { Authorization: `Bearer ${token}` } : {}),
     })
     if (!res.ok) {
       const text = await res.text()

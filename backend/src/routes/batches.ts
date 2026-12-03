@@ -1,6 +1,8 @@
 import { Router } from 'express'
 
 import { prisma } from '../prisma'
+import type { AccessAuth } from '../auth/accessContext'
+import { applyCampusScopeToAssetWhere } from '../auth/accessContext'
 import { requireAuth, requirePermission } from '../middleware/auth'
 
 function badRequest(message: string, details?: unknown): never {
@@ -39,11 +41,25 @@ batchesRouter.get('/generate-no', requireAuth, requirePermission('batches.manage
 })
 
 // 列表（含关联资产数）
+// 园区范围：批次本身不带园区，是否可见取决于它是否包含「我可访问园区」的资产。
+// 资产数同样只统计范围内资产，避免通过计数推断其他园区的存量。
+// 注意：仅对「受限园区」账号加 some 过滤。全园区账号必须能看到刚创建的空批次，
+// 否则新建批次后列表里查不到，无法继续往该批次入库。
 batchesRouter.get('/', requireAuth, requirePermission('assets.read'), async (req, res) => {
+  const access = req.access as AccessAuth
+  const scopedAssetWhere: Record<string, unknown> = {}
+  applyCampusScopeToAssetWhere(scopedAssetWhere, access)
+  const campusRestricted = !access.bypassAll && !access.campusesAll
+
   const batches = await prisma.assetBatch.findMany({
+    where: campusRestricted ? { assets: { some: scopedAssetWhere as any } } : undefined,
     orderBy: { createdAt: 'desc' },
     include: {
-      _count: { select: { assets: true } },
+      _count: {
+        select: {
+          assets: campusRestricted ? { where: scopedAssetWhere as any } : true,
+        },
+      },
     },
   })
   const items = batches.map((b) => ({
@@ -59,16 +75,23 @@ batchesRouter.get('/', requireAuth, requirePermission('assets.read'), async (req
 })
 
 // 单个批次详情（含资产列表）
+// 园区范围：批次可能跨园区入库，只返回当前账号可访问园区的资产。
 batchesRouter.get('/:id', requireAuth, requirePermission('assets.read'), async (req, res) => {
+  const access = req.access as AccessAuth
   const id = toInt(req.params.id)
   if (!id) badRequest('Invalid batch id')
+
+  const scopedAssetWhere: Record<string, unknown> = {}
+  applyCampusScopeToAssetWhere(scopedAssetWhere, access)
 
   const batch = await prisma.assetBatch.findUnique({
     where: { id },
     include: {
       assets: {
+        where: scopedAssetWhere as any,
         include: {
           department: { include: { campus: true } },
+          currentEmployee: { select: { id: true, name: true, employeeNo: true } },
         },
         orderBy: [{ assetCode: 'asc' }],
       },

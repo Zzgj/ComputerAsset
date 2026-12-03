@@ -1,7 +1,6 @@
 import type { NextFunction, Request, Response } from 'express'
 import { verify } from 'jsonwebtoken'
 
-import type { AccessAuth } from '../auth/accessContext'
 import { authHasPermission } from '../auth/accessContext'
 import { jwtClaimsToAccessAuth } from '../auth/jwtAccess'
 import type { PermissionKey } from '../auth/permissions'

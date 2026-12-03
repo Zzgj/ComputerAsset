@@ -8,7 +8,6 @@ import { requireAuth, requirePermission } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 import {
   runFlowOperation,
-  staleAssetConflict,
   updateAssetWithVersion,
   type FlowTx as TxOps,
 } from './operations/_shared'
@@ -26,6 +25,7 @@ import {
 } from './operations.schemas'
 
 import { AssetStatus, AssetRecordAction, RepairResult } from '@prisma/client'
+import { isSignTokenRequired, signRecordToken, verifyRecordToken } from '../utils/signToken'
 
 function toInt(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value)
@@ -430,7 +430,11 @@ operationsRouter.post('/transfer', requireAuth, requirePermission('operations.ex
         targetId: assetId,
         detail: {
           fromUser: asset.currentUserName,
+          // 记录原使用人的 employeeId，撤销调拨时一并恢复，
+          // 否则会出现「姓名是 A、currentEmployeeId 指向 B」的不一致。
+          fromEmployeeId: asset.currentEmployeeId,
           toUser: body.userName,
+          toEmployeeId: typeof body.employeeId === 'number' ? body.employeeId : null,
           fromDept: asset.departmentId,
           toDept: departmentId,
           pendingSignature: true,
@@ -514,6 +518,8 @@ operationsRouter.post('/stock-transfer', requireAuth, requirePermission('operati
         detail: {
           fromStatus: asset.status,
           toStatus: AssetStatus.in_stock,
+          fromUser: asset.currentUserName,
+          fromEmployeeId: asset.currentEmployeeId,
           fromDept: asset.departmentId,
           toDept: departmentId,
           remark: typeof body.remark === 'string' ? body.remark : undefined,
@@ -718,7 +724,17 @@ operationsRouter.post('/retire', requireAuth, requirePermission('operations.exec
 })
 
 operationsRouter.post('/confirm-signature', validate({ body: ConfirmSignatureSchema }), async (req, res) => {
-  const { recordId, signatureImage } = req.body as { recordId: number; signatureImage: string }
+  const { recordId, signatureImage, signToken } = req.body as {
+    recordId: number
+    signatureImage: string
+    signToken?: string
+  }
+
+  // 签字页必须允许匿名访问（扫码场景），因此用 HMAC token 而非登录态鉴权，
+  // 防止 recordId 自增可枚举导致越权签字。
+  if (isSignTokenRequired() && !verifyRecordToken(recordId, signToken)) {
+    throw HttpError.forbidden('签字链接无效或已过期，请重新扫码')
+  }
 
   const record = await prisma.assetRecord.findUnique({ where: { id: recordId } })
   if (!record) throw HttpError.notFound('Record not found')
@@ -787,6 +803,12 @@ operationsRouter.get('/signature-record/:id', async (req, res) => {
   const id = toInt(req.params.id)
   if (!id) return res.status(400).json({ error: { message: 'recordId is required' } })
 
+  // 同 confirm-signature：必须带二维码里的 signToken，否则匿名用户可枚举 recordId
+  // 拿到员工姓名 / 部门 / 园区 / 资产编号。
+  if (isSignTokenRequired() && !verifyRecordToken(id, req.query.token)) {
+    return res.status(403).json({ error: { message: '签字链接无效或已过期，请重新扫码' } })
+  }
+
   const record = await prisma.assetRecord.findUnique({
     where: { id },
     include: {
@@ -804,19 +826,48 @@ operationsRouter.get('/signature-record/:id', async (req, res) => {
     return res.status(400).json({ error: { message: 'This record type cannot be signed' } })
   }
 
+  // 只返回签字页真正需要的字段（原实现把 department 整行 + asset 全量返回，
+  // 包含 campusId、parentId、isActive 等内部字段，属过度暴露）。
   res.json({
     record: {
       id: record.id,
       action: record.action,
       signed: Boolean(record.proofImage),
       userName: record.userName,
-      department: record.department,
+      department: record.department
+        ? {
+            name: record.department.name,
+            campus: record.department.campus ? { name: record.department.campus.name } : null,
+          }
+        : null,
       actionDate: record.actionDate,
       remark: record.remark,
-      asset: record.asset,
+      asset: record.asset ? { id: record.asset.id, assetCode: record.asset.assetCode } : null,
     },
   })
 })
+
+// 供前端生成二维码时取签字 token（需登录 + 操作权限）
+operationsRouter.get(
+  '/sign-token/:recordId',
+  requireAuth,
+  requirePermission('operations.execute'),
+  async (req, res) => {
+    const access = req.access!
+    const recordId = toInt(req.params.recordId)
+    if (!recordId) badRequest('recordId is required')
+
+    const record = await prisma.assetRecord.findUnique({
+      where: { id: recordId },
+      include: { asset: { include: { department: { select: { campusId: true } } } } },
+    })
+    if (!record) badNotFound('Record not found')
+    const campusId = record.asset?.department?.campusId ?? null
+    if (campusId != null) assertCampusAccess(access, campusId)
+
+    res.json({ recordId, token: signRecordToken(recordId) })
+  },
+)
 
 operationsRouter.post('/manual-record', requireAuth, requirePermission('assets.write'), validate({ body: ManualRecordSchema }), async (req, res) => {
   const access = req.access!
@@ -891,7 +942,7 @@ operationsRouter.post('/manual-record', requireAuth, requirePermission('assets.w
   res.json(result)
 })
 
-operationsRouter.post('/transfer-undo', requireAuth, requirePermission('operations.execute'), async (req, res) => {
+operationsRouter.post('/transfer-undo', requireAuth, requirePermission('operations.transfer_undo'), async (req, res) => {
   const access = req.access!
   const authUser = req.auth!
   const body = req.body as any
@@ -902,8 +953,6 @@ operationsRouter.post('/transfer-undo', requireAuth, requirePermission('operatio
   const exist = await prisma.assetRecord.findUnique({ where: { requestId: body.requestId } })
   if (exist) return res.json({ alreadyProcessed: true, assetRecord: exist })
 
-  const now = new Date()
-
   const result = await prisma.$transaction(async (tx) => {
     const asset = await tx.asset.findUnique({
       where: { id: assetId },
@@ -911,82 +960,25 @@ operationsRouter.post('/transfer-undo', requireAuth, requirePermission('operatio
     })
     if (!asset) badNotFound('Asset not found')
 
-    // 找到该资产最近的 transfer 类型 AssetRecord（已签字或待签字都可撤销）
+    // 找到该资产最近的 transfer 类型 AssetRecord
     const transferRecord = await tx.assetRecord.findFirst({
       where: {
         assetId,
-        action: AssetRecordAction.transfer,
+        action: { in: [AssetRecordAction.transfer, AssetRecordAction.transfer_undo] },
       },
       orderBy: { createdAt: 'desc' },
     })
     if (!transferRecord) badRequest('未找到可撤销的调拨记录')
-    // 不能撤销已被撤销过的记录（通过 OperationLog 检查）
-    const alreadyUndone = await tx.operationLog.findFirst({
-      where: {
-        targetType: 'Asset',
-        targetId: assetId,
-        action: '撤销调拨',
-        detail: { string_contains: `\"undoneRecordId\":${transferRecord.id}` },
-      },
-    })
-    if (alreadyUndone) badRequest('该调拨记录已被撤销')
+    // 如果最近的记录已经是 transfer_undo，说明已被撤销
+    if (transferRecord.action === AssetRecordAction.transfer_undo) {
+      badRequest('该调拨记录已被撤销')
+    }
 
     assertCampusAccess(access, asset.department.campusId)
 
-    if (transferRecord.proofImage) {
-      // 已签字的调拨：资产状态为 in_use，恢复为调拨前的使用人和部门
-      // 调拨前的人/部门信息存储在 OperationLog.detail 中
-      const transferLog = await tx.operationLog.findFirst({
-        where: {
-          targetType: 'Asset',
-          targetId: assetId,
-          action: { in: ['调拨', '在库调拨'] },
-        },
-        orderBy: { createdAt: 'desc' },
-      })
-
-      const logDetail = (transferLog?.detail ?? {}) as any
-      const fromUser = logDetail.fromUser ?? asset.currentUserName
-      const fromDept = logDetail.fromDept ?? asset.departmentId
-
-      await updateAssetWithVersion(
-        tx,
-        asset,
-        {
-          status: AssetStatus.in_use,
-          currentUserName: fromUser,
-          currentEmployeeId: asset.currentEmployeeId, // 保持不变，调拨前已有
-          departmentId: fromDept,
-        },
-        AssetStatus.in_use,
-      )
-
-      await tx.operationLog.create({
-        data: {
-          operatorId: authUser.id,
-          action: '撤销调拨',
-          targetType: 'Asset',
-          targetId: assetId,
-          detail: {
-            undoneRecordId: transferRecord.id,
-            fromUser: logDetail.toUser ?? transferRecord.userName,
-            toUser: fromUser,
-            fromDept: logDetail.toDept ?? transferRecord.departmentId,
-            toDept: fromDept,
-          },
-          ipAddress: req.ip ?? 'unknown',
-        },
-      })
-
-      return { assetId, undone: true }
-    } else {
-      // 待签字（pending_confirmation）的调拨：撤销调拨，回到调拨前状态
-      if (asset.status !== AssetStatus.pending_confirmation) {
-        badRequest('该调拨记录尚未签字且资产不在待签字状态，无法撤销')
-      }
-
-      // 调拨时保留了原使用人和原部门（status 改为 pending_confirmation 但未改人/部门）
-      // 恢复为 in_use
+    // 将 transfer 记录的 action 改为 transfer_undo，使其在流转历史中显示为「撤销调拨」
+    if (asset.status === AssetStatus.pending_confirmation) {
+      // 待签字的调拨：撤销调拨，回到调拨前状态
       await updateAssetWithVersion(
         tx,
         asset,
@@ -1001,6 +993,12 @@ operationsRouter.post('/transfer-undo', requireAuth, requirePermission('operatio
         where: { recordId: transferRecord.id },
       })
 
+      // 将 transfer 记录改为 transfer_undo
+      await tx.assetRecord.update({
+        where: { id: transferRecord.id },
+        data: { action: AssetRecordAction.transfer_undo },
+      })
+
       await tx.operationLog.create({
         data: {
           operatorId: authUser.id,
@@ -1009,13 +1007,88 @@ operationsRouter.post('/transfer-undo', requireAuth, requirePermission('operatio
           targetId: assetId,
           detail: {
             undoneRecordId: transferRecord.id,
-            pendingSignature: true,
+            description: '撤销待签字调拨，资产恢复为使用中',
           },
           ipAddress: req.ip ?? 'unknown',
         },
       })
 
       return { assetId, undone: true }
+    } else if (asset.status === AssetStatus.in_use) {
+      // 已签字的调拨：资产状态为 in_use，恢复为调拨前的使用人和部门
+      const transferLog = await tx.operationLog.findFirst({
+        where: {
+          targetType: 'Asset',
+          targetId: assetId,
+          action: { in: ['调拨', '在库调拨'] },
+        },
+        orderBy: { createdAt: 'desc' },
+      })
+
+      const logDetail = (transferLog?.detail ?? {}) as any
+      const fromUser = logDetail.fromUser ?? asset.currentUserName
+      const fromDept = logDetail.fromDept ?? asset.departmentId
+      // 已签字的调拨在 confirm-signature 里把 currentEmployeeId 换成了目标员工，
+      // 撤销时必须恢复原 employeeId，否则姓名与员工ID会不一致
+      // （表现为资产显示使用人是 A，但员工详情页挂在 B 名下）。
+      // 老日志没有 fromEmployeeId 时按 fromUser + 园区反查兜底。
+      let fromEmployeeId: number | null =
+        typeof logDetail.fromEmployeeId === 'number' ? logDetail.fromEmployeeId : null
+      if (fromEmployeeId == null && fromUser) {
+        const dept = fromDept
+          ? await tx.department.findUnique({ where: { id: fromDept }, select: { campusId: true } })
+          : null
+        const matched = await tx.employee.findFirst({
+          where: {
+            name: fromUser,
+            status: 'active',
+            ...(dept ? { campusId: dept.campusId } : {}),
+          },
+          orderBy: { id: 'asc' },
+          select: { id: true },
+        })
+        fromEmployeeId = matched?.id ?? null
+      }
+
+      await updateAssetWithVersion(
+        tx,
+        asset,
+        {
+          status: AssetStatus.in_use,
+          currentUserName: fromUser,
+          currentEmployeeId: fromEmployeeId,
+          departmentId: fromDept,
+        },
+        AssetStatus.in_use,
+      )
+
+      // 将 transfer 记录改为 transfer_undo
+      await tx.assetRecord.update({
+        where: { id: transferRecord.id },
+        data: { action: AssetRecordAction.transfer_undo },
+      })
+
+      await tx.operationLog.create({
+        data: {
+          operatorId: authUser.id,
+          action: '撤销调拨',
+          targetType: 'Asset',
+          targetId: assetId,
+          detail: {
+            undoneRecordId: transferRecord.id,
+            description: '撤销已签字调拨，资产恢复为调拨前使用人',
+            fromUser: logDetail.toUser ?? transferRecord.userName,
+            toUser: fromUser,
+            fromDept: logDetail.toDept ?? transferRecord.departmentId,
+            toDept: fromDept,
+          },
+          ipAddress: req.ip ?? 'unknown',
+        },
+      })
+
+      return { assetId, undone: true }
+    } else {
+      badRequest(`当前资产状态为 ${asset.status}，无法撤销调拨（仅支持 in_use 和 pending_confirmation 状态）`)
     }
   })
 

@@ -5,7 +5,23 @@
       <div class="ca-page-subtitle">查看所有出入库流转记录，支持按编号、操作类型、使用人和日期范围筛选</div>
       <div class="filter-bar">
         <el-input v-model="query.assetCode" clearable style="width: 180px" placeholder="电脑编号（模糊）" />
-        <el-select v-model="query.action" clearable style="width: 160px" placeholder="操作类型">
+        <el-select v-model="query.deviceType" clearable placeholder="设备类型" style="width: 120px">
+          <el-option label="笔记本" value="laptop" />
+          <el-option label="台式机" value="desktop" />
+          <el-option label="一体机" value="aio" />
+          <el-option label="服务器" value="server" />
+          <el-option label="其他" value="other" />
+        </el-select>
+        <el-select
+          v-model="query.actions"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          clearable
+          filterable
+          placeholder="操作类型（多选）"
+          style="width: 200px"
+        >
           <el-option label="入库" value="stock_in" />
           <el-option label="待领用" value="assign" />
           <el-option label="取消分配" value="cancel_assign" />
@@ -84,7 +100,8 @@ const campuses = ref<Array<{ id: number; name: string; sortOrder: number }>>([])
 const departments = ref<Array<{ id: number; name: string; campusId: number }>>([])
 const query = reactive({
   assetCode: '',
-  action: '',
+  deviceType: '',
+  actions: [] as string[],
   userName: '',
   campusId: null as number | null,
   departmentId: null as number | null,
@@ -125,7 +142,8 @@ async function load() {
   try {
     const params = new URLSearchParams()
     if (query.assetCode) params.set('assetCode', query.assetCode)
-    if (query.action) params.set('action', query.action)
+    if (query.deviceType) params.set('deviceType', query.deviceType)
+    if (query.actions && query.actions.length) params.set('actions', query.actions.join(','))
     if (query.userName) params.set('userName', query.userName)
     if (query.campusId) params.set('campusId', String(query.campusId))
     if (query.departmentId) params.set('departmentId', String(query.departmentId))
@@ -155,7 +173,8 @@ function search() {
 
 function reset() {
   query.assetCode = ''
-  query.action = ''
+  query.deviceType = ''
+  query.actions = []
   query.userName = ''
   query.campusId = null
   query.departmentId = null

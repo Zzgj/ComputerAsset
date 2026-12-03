@@ -11,7 +11,7 @@ In production, Express serves the API and the built `frontend/dist` SPA. The rep
 
 ## Current Repository Baseline
 
-The active development baseline is v1.6.2 on `refactor/stage-optimization`. Confirm the branch, upstream relationship, and worktree with `git status --short --branch` before starting work; release branches may advance independently from `main`.
+The active development baseline is v1.6.5 on `refactor/stage-optimization`. Confirm the branch, upstream relationship, and worktree with `git status --short --branch` before starting work; release branches may advance independently from `main`.
 
 ## Project Structure
 
@@ -45,7 +45,7 @@ Do not run multiple pnpm commands concurrently inside the same subproject; simul
 
 Use strict TypeScript, two-space indentation, semicolon-free formatting, and a 100-character preferred line width. Name Vue components in PascalCase, composables with a `use` prefix, and functions and variables in camelCase. Name tests `*.test.ts`. Add regression coverage for backend fixes and route-level behavior when practical. Frontend and end-to-end tests are not currently configured, so document manual UI verification.
 
-The pre-v1.6.2 baseline passed 28 backend tests, backend compilation, and frontend type checking. Existing frontend lint debt includes three Oxlint errors and 185 ESLint errors, largely historical explicit `any` usage. Do not introduce new violations, and distinguish baseline failures from changes made in the current task. There is currently no CI workflow.
+The v1.6.5 baseline passes 50 backend tests (5 files), backend compilation, backend production startup (`pnpm start`), frontend type checking, and frontend build. Existing frontend lint debt is 211 ESLint errors, largely historical explicit `any` usage in pages that predate v1.6.5. Do not introduce new violations, and distinguish baseline failures from changes made in the current task. There is currently no CI workflow.
 
 ## Commit, Review, and Security Guidelines
 

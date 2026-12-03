@@ -4,9 +4,8 @@ import { assertCampusAccess, applyCampusScopeToAssetWhere } from '../auth/access
 import type { AccessAuth } from '../auth/accessContext'
 import { prisma } from '../prisma'
 import { requireAuth, requirePermission } from '../middleware/auth'
-import { getEnv } from '../utils/env'
 
-import { AssetStatus, AssetRecordAction, RepairResult, Prisma } from '@prisma/client'
+import { AssetStatus, AssetRecordAction } from '@prisma/client'
 
 const KNOWN_DEVICE_TYPES = ['laptop', 'desktop', 'aio', 'server', 'other']
 import {
@@ -147,6 +146,24 @@ assetsRouter.get('/', requireAuth, requirePermission('assets.read'), async (req,
       template: true,
       batch: true,
       currentEmployee: { select: { id: true, employeeNo: true, name: true } },
+      records: {
+        where: {
+          action: {
+            in: [
+              AssetRecordAction.check_out,
+              AssetRecordAction.pick_up,
+              AssetRecordAction.transfer,
+              AssetRecordAction.lend,
+              AssetRecordAction.return,
+              AssetRecordAction.assign,
+              AssetRecordAction.cancel_assign,
+            ],
+          },
+        },
+        orderBy: { actionDate: 'desc' },
+        take: 1,
+        select: { actionDate: true, action: true },
+      },
     },
   })
 

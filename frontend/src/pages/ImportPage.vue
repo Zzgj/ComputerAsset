@@ -121,6 +121,10 @@ type ImportResult = {
   importedRecords?: number
   createdTemplates?: number
   skippedCount?: number
+  /** 因同一文件已导入过而跳过的行数 */
+  repeatedCount?: number
+  /** 命中已有 assetCode、字段被覆盖的行数 */
+  updatedCount?: number
   skippedRows?: SkippedRow[]
   backupRecords?: BackupRecordsPreview
 }
@@ -289,7 +293,7 @@ async function doImport() {
       try {
         await confirmSkippedRowsAndProceed(d0)
         previewShown = true
-      } catch (e: any) {
+      } catch {
         // cancel / close 都视为取消
         return
       }
@@ -352,8 +356,27 @@ async function doImport() {
         : ''
     const skipN1 = Number(d1.skippedCount ?? 0)
     const skipped = skipN1 > 0 ? `，资产跳过 ${skipN1} 条` : ''
-    ElMessage.success(`导入完成：${d1.imported ?? 0} 条资产已写入${recExtra}${extra}${skipped}${recSkipMsg}`)
+    const updatedN = Number(d1.updatedCount ?? 0)
+    const repeatedN = Number(d1.repeatedCount ?? 0)
+    const updatedMsg = updatedN > 0 ? `，其中 ${updatedN} 条覆盖了已有资产` : ''
+    ElMessage.success(
+      `导入完成：${d1.imported ?? 0} 条资产已写入${updatedMsg}${recExtra}${extra}${skipped}${recSkipMsg}`,
+    )
 
+    // 覆盖已有资产是高危动作（会改写设备类型/品牌/型号/采购日期），必须显式提醒
+    if (updatedN > 0) {
+      ElMessage.warning({
+        message: `有 ${updatedN} 条记录覆盖了系统中已存在的资产字段，请核对是否预期`,
+        duration: 8000,
+        showClose: true,
+      })
+    }
+    if (repeatedN > 0) {
+      ElMessage.info({
+        message: `有 ${repeatedN} 条因「同一文件已导入过」被跳过，未重复写入流转记录`,
+        duration: 6000,
+      })
+    }
     if (skipN1 > 0) {
       ElMessage.warning({ message: `有 ${skipN1} 行未导入，请核对 Excel 行号与原因`, duration: 6000 })
     }
@@ -368,9 +391,7 @@ async function doImport() {
 async function downloadBlob(url: string, fileName: string) {
   const token = localStorage.getItem('token')
   const res = await fetch(url, {
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+    headers: (token ? { Authorization: `Bearer ${token}` } : {}),
   })
   if (!res.ok) {
     const text = await res.text()

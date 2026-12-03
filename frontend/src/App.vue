@@ -16,13 +16,12 @@ const appVersion = (appPkg as { version?: string }).version ?? ''
 
 const isLogin = computed(() => route.path === '/login' || route.path === '/sign')
 const navKeyword = ref('')
-const sidebarCollapsed = ref(false)
 
 const idleWarningVisible = ref(false)
 const transferUnreadCount = ref(0)
 const transferNoticeShown = ref(false)
 
-const { isWarning: idleIsWarning, remaining: idleRemaining, continueSession, stop: stopIdleTimer, start: startIdleTimer } = useIdleTimer(
+const { remaining: idleRemaining, continueSession, stop: stopIdleTimer, start: startIdleTimer } = useIdleTimer(
   () => { idleWarningVisible.value = true },
   async () => {
     idleWarningVisible.value = false

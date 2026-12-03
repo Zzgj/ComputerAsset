@@ -25,6 +25,20 @@
           style="width: 200px"
           clearable
         />
+        <el-select
+          v-model="query.deviceType"
+          clearable
+          :disabled="deviceTypeDisabled"
+          :placeholder="deviceTypeDisabled ? '设备类型（当前分类不适用）' : '设备类型'"
+          :title="deviceTypeDisabled ? '该日志分类与资产无关，无法按设备类型筛选' : ''"
+          style="width: 160px"
+        >
+          <el-option label="笔记本" value="laptop" />
+          <el-option label="台式机" value="desktop" />
+          <el-option label="一体机" value="aio" />
+          <el-option label="服务器" value="server" />
+          <el-option label="其他" value="other" />
+        </el-select>
         <el-date-picker v-model="query.startDate" type="date" placeholder="开始日期" value-format="YYYY-MM-DD" />
         <el-date-picker v-model="query.endDate" type="date" placeholder="结束日期" value-format="YYYY-MM-DD" />
         <el-button type="primary" @click="load">搜索</el-button>
@@ -91,24 +105,37 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { apiRequest } from '../services/api'
 import { actionLabel } from '../actionLabel'
 
+type LogRow = {
+  id: number
+  action: string
+  targetType?: string
+  targetId?: number
+  detail?: Record<string, unknown> | string | null
+  ipAddress?: string
+  createdAt?: string
+  operator?: { username?: string; realName?: string } | null
+}
+
 const loading = ref(false)
-const items = ref<any[]>([])
+const items = ref<LogRow[]>([])
 const total = ref(0)
 const detailVisible = ref(false)
 const selectedDetailText = ref('')
 const selectedDetailRows = ref<Array<{ label: string; value: string }>>([])
 
 const categoryOptions = ref<Array<{ key: string; label: string }>>([{ key: 'all', label: '全部' }])
+// 注意：value 必须是后端 OperationLog.action 实际存储的完整字符串（后端已改为精确匹配 in）。
+// 例如实际存的是「出库（直接领用）」而不是「出库」，写错会筛出 0 条。
 const actionOptions = ref<Array<{ value: string; label: string }>>([
-  { value: '新增资产', label: '新增资产/入库' },
-  { value: '编辑资产', label: '编辑资产关键信息' },
+  { value: '新增资产/入库', label: '新增资产/入库' },
+  { value: '编辑资产关键信息', label: '编辑资产关键信息' },
   { value: '删除资产', label: '删除资产' },
-  { value: '出库', label: '出库（直接领用）' },
-  { value: '分配', label: '分配（待领用）' },
+  { value: '出库（直接领用）', label: '出库（直接领用）' },
+  { value: '分配（待领用）', label: '分配（待领用）' },
   { value: '取消分配', label: '取消分配' },
   { value: '确认领用', label: '确认领用' },
   { value: '借出', label: '借出' },
@@ -118,22 +145,42 @@ const actionOptions = ref<Array<{ value: string; label: string }>>([
   { value: '送修', label: '送修' },
   { value: '维修完成', label: '维修完成' },
   { value: '报废', label: '报废' },
-  { value: '手动补录', label: '手动补录流转历史' },
+  { value: '手动补录流转历史', label: '手动补录流转历史' },
   { value: '重置签字', label: '重置签字' },
   { value: '撤销调拨', label: '撤销调拨' },
 ])
 
-const query = reactive<any>({
+type LogQuery = {
+  category: string
+  actions: string[]
+  operator: string
+  deviceType: string
+  startDate: string | null
+  endDate: string | null
+  page: number
+  pageSize: number
+}
+
+const query = reactive<LogQuery>({
   category: 'all',
   actions: [] as string[],
   operator: '',
+  deviceType: '',
   startDate: null,
   endDate: null,
   page: 1,
   pageSize: 20,
 })
 
+// 只有资产相关分类才能按设备类型筛选。
+// 其它分类（登录/用户/部门/型号/系统）在库里 targetType 不是 Asset，
+// 与 deviceType 的过滤条件 AND 之后必然为空，直接禁用避免用户误以为系统故障。
+const DEVICE_TYPE_CATEGORIES = ['all', 'asset', 'asset_register', 'asset_flow']
+const deviceTypeDisabled = computed(() => !DEVICE_TYPE_CATEGORIES.includes(query.category))
+
 function onCategoryChange() {
+  // 切到与资产无关的分类时清空设备类型，否则会留下一个静默无效的筛选条件
+  if (deviceTypeDisabled.value) query.deviceType = ''
   query.page = 1
   load()
 }
@@ -145,12 +192,15 @@ async function load() {
     if (query.category && query.category !== 'all') params.set('category', query.category)
     if (query.actions && query.actions.length) params.set('actions', query.actions.join(','))
     if (query.operator) params.set('operator', query.operator)
+    if (query.deviceType) params.set('deviceType', query.deviceType)
     if (query.startDate) params.set('startDate', query.startDate)
     if (query.endDate) params.set('endDate', query.endDate)
     params.set('page', String(query.page))
     params.set('pageSize', String(query.pageSize))
 
-    const data = await apiRequest<{ items: any[]; total: number; page: number; pageSize: number }>('/api/logs?' + params.toString())
+    const data = await apiRequest<{ items: LogRow[]; total: number; page: number; pageSize: number }>(
+      '/api/logs?' + params.toString(),
+    )
     items.value = data.items ?? []
     total.value = data.total ?? 0
   } finally {
@@ -186,7 +236,7 @@ function briefValue(v: unknown): string {
   return String(v)
 }
 
-function openDetail(row: any) {
+function openDetail(row: LogRow) {
   const detail = row?.detail
   selectedDetailRows.value =
     detail && typeof detail === 'object' && !Array.isArray(detail)

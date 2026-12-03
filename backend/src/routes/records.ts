@@ -9,6 +9,7 @@ import {
   attachDepartmentPathFields,
   type DepartmentWithCampus,
 } from '../utils/departmentDisplay'
+import { hasDateRange, parseDateRange } from '../utils/dateRange'
 import { getDepartmentPathSnapshot } from '../utils/departmentPath'
 
 function badRequest(message: string, details?: unknown): never {
@@ -31,40 +32,61 @@ recordsRouter.get('/', requireAuth, requirePermission('records.read'), async (re
   const assetCode = typeof req.query.assetCode === 'string' ? req.query.assetCode.trim() : ''
   const action = typeof req.query.action === 'string' ? req.query.action.trim() : ''
   const userName = typeof req.query.userName === 'string' ? req.query.userName.trim() : ''
+  const deviceType = typeof req.query.deviceType === 'string' ? req.query.deviceType.trim() : ''
   const campusId = toInt(req.query.campusId)
   const departmentId = toInt(req.query.departmentId)
-  const startDate = typeof req.query.startDate === 'string' ? new Date(req.query.startDate) : undefined
-  const endDate = typeof req.query.endDate === 'string' ? new Date(req.query.endDate) : undefined
-
-  if (startDate && Number.isNaN(startDate.getTime())) badRequest('startDate is invalid')
-  if (endDate && Number.isNaN(endDate.getTime())) badRequest('endDate is invalid')
+  // 日期一律按服务器本地自然日解释，截止日取次日零点用 lt（否则 UTC+8 下会漏掉当天 8 点后的记录）
+  const dateRange = parseDateRange(req.query.startDate, req.query.endDate)
+  if (dateRange.invalid) badRequest('日期格式无效，请使用 YYYY-MM-DD')
 
   const page = Math.max(1, toInt(req.query.page) ?? 1)
   const pageSize = Math.min(100, Math.max(1, toInt(req.query.pageSize) ?? 20))
 
   const where: any = {}
-  // 合并「领用」和「出库/领用」选项：前端传 check_out 时同时查 pick_up
-  if (action && Object.values(AssetRecordAction).includes(action as AssetRecordAction)) {
-    if (action === 'check_out') {
-      where.action = { in: [AssetRecordAction.check_out, AssetRecordAction.pick_up] }
-    } else if (action === 'pick_up') {
-      where.action = { in: [AssetRecordAction.check_out, AssetRecordAction.pick_up] }
-    } else {
-      where.action = action as AssetRecordAction
+  // 操作类型多选：支持 ?actions=a,b,c 或旧的单选 action=a
+  const rawActions = req.query.actions
+  const actionList: string[] = []
+  if (typeof rawActions === 'string' && rawActions.trim()) {
+    actionList.push(...rawActions.split(',').map((s) => s.trim()).filter(Boolean))
+  } else if (Array.isArray(rawActions)) {
+    actionList.push(...rawActions.filter((s): s is string => typeof s === 'string').map((s) => s.trim()).filter(Boolean))
+  }
+  // 兼容旧的单选 action 参数
+  if (action && !actionList.includes(action)) actionList.push(action)
+
+  if (actionList.length) {
+    // 展开 check_out 为 check_out + pick_up（合并选项）
+    const expanded: AssetRecordAction[] = []
+    for (const a of actionList) {
+      if (a === 'check_out' || a === 'pick_up') {
+        if (!expanded.includes(AssetRecordAction.check_out)) expanded.push(AssetRecordAction.check_out)
+        if (!expanded.includes(AssetRecordAction.pick_up)) expanded.push(AssetRecordAction.pick_up)
+      } else if (Object.values(AssetRecordAction).includes(a as AssetRecordAction)) {
+        const v = a as AssetRecordAction
+        if (!expanded.includes(v)) expanded.push(v)
+      }
     }
+    where.action = expanded.length === 1 ? expanded[0] : { in: expanded }
   }
   if (userName) {
     where.userName = { contains: userName }
   }
-  if (startDate || endDate) {
+  if (hasDateRange(dateRange)) {
     where.actionDate = {
-      ...(startDate ? { gte: startDate } : {}),
-      ...(endDate ? { lte: endDate } : {}),
+      ...(dateRange.gte ? { gte: dateRange.gte } : {}),
+      ...(dateRange.lt ? { lt: dateRange.lt } : {}),
     }
   }
   if (assetCode) {
     where.asset = {
       assetCode: { contains: assetCode },
+    }
+  }
+  if (deviceType) {
+    if (where.asset) {
+      where.asset = { ...where.asset, deviceType }
+    } else {
+      where.asset = { deviceType }
     }
   }
 

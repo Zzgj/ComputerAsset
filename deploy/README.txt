@@ -1,5 +1,5 @@
 ============================================================
-  ComputerAsset 电脑资产管理系统 v1.6.2
+  ComputerAsset 电脑资产管理系统 v1.6.5
   Windows Server 2019 内网部署指南
 ============================================================
 
@@ -12,10 +12,14 @@
 
 二、准备部署包（在有网络的机器上执行）
 ------------------------------------------------------------
-  1. 克隆仓库（默认 main 分支即可）:
+  1. 克隆仓库（务必切到发布分支，main 可能落后于当前版本）:
 
      git clone https://github.com/Zzgj/ComputerAsset.git
      cd ComputerAsset
+     git checkout refactor/stage-optimization
+
+     说明: 截至 v1.6.5，全部功能改动都在 refactor/stage-optimization 分支；
+     main 分支可能仍停留在旧版本，直接克隆 main 会拿到过期代码。
 
   2. 双击运行 deploy\prepare.bat
 

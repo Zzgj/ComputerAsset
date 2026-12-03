@@ -40,6 +40,8 @@ export const RetireSchema = baseFlow
 export const ConfirmSignatureSchema = z.object({
   recordId: intish,
   signatureImage: z.string().regex(/^data:image\//, 'Invalid signature image'),
+  /** 签字链接携带的防枚举签名，见 utils/signToken.ts */
+  signToken: z.string().optional(),
 })
 
 export const ManualRecordSchema = z.object({

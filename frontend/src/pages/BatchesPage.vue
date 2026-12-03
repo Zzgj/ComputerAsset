@@ -112,6 +112,12 @@
             <el-tag :type="statusTagType(row.status)" effect="light">{{ statusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="使用人" min-width="120">
+          <template #default="{ row }">
+            <span v-if="row.currentUserName">{{ row.currentUserName }}</span>
+            <span v-else style="color: var(--ca-text-muted)">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="部门" min-width="160">
           <template #default="{ row }">
             {{ row.department?.name ?? '—' }}

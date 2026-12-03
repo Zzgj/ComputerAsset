@@ -3,6 +3,7 @@ import { Router } from 'express'
 
 import { prisma } from '../prisma'
 import { requireAuth, requirePermission } from '../middleware/auth'
+import { hasDateRange, parseDateRange } from '../utils/dateRange'
 import { LOG_CATEGORY_OPTIONS, operationLogWhereForCategory } from '../utils/logCategories'
 
 function badRequest(message: string, details?: unknown): never {
@@ -26,9 +27,10 @@ logsRouter.get('/meta', requireAuth, requirePermission('logs.read'), async (_req
 
 logsRouter.get('/', requireAuth, requirePermission('logs.read'), async (req, res) => {
   const category = typeof req.query.category === 'string' ? req.query.category : undefined
-  const startDate = typeof req.query.startDate === 'string' ? new Date(req.query.startDate) : undefined
-  const endDate = typeof req.query.endDate === 'string' ? new Date(req.query.endDate) : undefined
+  // 日期一律按服务器本地自然日解释，截止日取次日零点用 lt（否则 UTC+8 下会漏掉当天 8 点后的记录）
+  const dateRange = parseDateRange(req.query.startDate, req.query.endDate)
   const operator = typeof req.query.operator === 'string' ? req.query.operator.trim() : ''
+  const deviceType = typeof req.query.deviceType === 'string' ? req.query.deviceType.trim() : ''
 
   // 操作类型多选：支持 ?actions=a,b,c 或重复 ?action=a&action=b
   const rawActions = req.query.actions
@@ -42,8 +44,7 @@ logsRouter.get('/', requireAuth, requirePermission('logs.read'), async (req, res
   const singleAction = typeof req.query.action === 'string' ? req.query.action.trim() : ''
   if (singleAction && !actionList.includes(singleAction)) actionList.push(singleAction)
 
-  if (startDate && Number.isNaN(startDate.getTime())) badRequest('startDate is invalid')
-  if (endDate && Number.isNaN(endDate.getTime())) badRequest('endDate is invalid')
+  if (dateRange.invalid) badRequest('日期格式无效，请使用 YYYY-MM-DD')
 
   const page = Math.max(1, toInt(req.query.page) ?? 1)
   const pageSize = Math.min(100, Math.max(1, toInt(req.query.pageSize) ?? 20))
@@ -51,16 +52,16 @@ logsRouter.get('/', requireAuth, requirePermission('logs.read'), async (req, res
   const parts: Prisma.OperationLogWhereInput[] = []
   const catWhere = operationLogWhereForCategory(category)
   if (catWhere) parts.push(catWhere)
-  if (actionList.length === 1) {
-    parts.push({ action: { contains: actionList[0]! } })
-  } else if (actionList.length > 1) {
-    parts.push({ OR: actionList.map((a) => ({ action: { contains: a } })) })
+  // 精确匹配：action 存的是中文文案（'调拨' / '在库调拨' / '调拨通知已读' 是三个不同动作），
+  // 用 contains 会把它们混在一起（实测选「调拨」会多出 57 条无关记录）。
+  if (actionList.length) {
+    parts.push({ action: { in: actionList } })
   }
-  if (startDate || endDate) {
+  if (hasDateRange(dateRange)) {
     parts.push({
       createdAt: {
-        ...(startDate ? { gte: startDate } : {}),
-        ...(endDate ? { lte: endDate } : {}),
+        ...(dateRange.gte ? { gte: dateRange.gte } : {}),
+        ...(dateRange.lt ? { lt: dateRange.lt } : {}),
       },
     })
   }
@@ -72,6 +73,18 @@ logsRouter.get('/', requireAuth, requirePermission('logs.read'), async (req, res
           { realName: { contains: operator } },
         ],
       },
+    })
+  }
+  if (deviceType) {
+    // 查出该设备类型的所有资产 ID，用 targetId 过滤日志
+    const matchedAssets = await prisma.asset.findMany({
+      where: { deviceType },
+      select: { id: true },
+    })
+    const assetIds = matchedAssets.map((a) => a.id)
+    parts.push({
+      targetType: 'Asset',
+      targetId: { in: assetIds },
     })
   }
 

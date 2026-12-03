@@ -64,9 +64,6 @@
                 <el-checkbox :label="p.key">
                   <span class="perm-label">{{ p.label }}</span>
                 </el-checkbox>
-                <el-tooltip v-if="p.description" :content="p.description" placement="top-start" :show-after="200">
-                  <el-tag size="small" type="warning" effect="plain" class="perm-note">说明</el-tag>
-                </el-tooltip>
                 <div v-if="p.description" class="perm-desc">{{ p.description }}</div>
               </div>
             </el-checkbox-group>

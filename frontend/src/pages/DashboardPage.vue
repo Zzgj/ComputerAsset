@@ -91,7 +91,30 @@
     </div>
 
     <el-card shadow="never" class="monthly-chart-card">
-      <div class="chart-title">月度流转统计</div>
+      <div class="monthly-header">
+        <div class="chart-title">流转统计</div>
+        <div class="monthly-filters">
+          <el-date-picker
+            v-model="monthlyStartDate"
+            type="date"
+            placeholder="开始日期"
+            value-format="YYYY-MM-DD"
+            style="width: 140px"
+            :clearable="false"
+          />
+          <span style="color: var(--ca-text-muted)">至</span>
+          <el-date-picker
+            v-model="monthlyEndDate"
+            type="date"
+            placeholder="结束日期"
+            value-format="YYYY-MM-DD"
+            style="width: 140px"
+            :clearable="false"
+          />
+          <el-button size="small" type="primary" @click="loadMonthlyStats">查询</el-button>
+          <el-button size="small" @click="resetMonthlyRange">最近30天</el-button>
+        </div>
+      </div>
       <VChart class="chart monthly-chart" :option="monthlyOption" autoresize />
     </el-card>
 
@@ -268,19 +291,34 @@ function goAssets(status: string) {
 const stats = ref<Stats | null>(null)
 const notifications = ref<any>(null)
 const records = ref<any[]>([])
-const monthlyStats = ref<Array<{
-  month: string
-  stockIn: number
-  checkOut: number
-  transfer: number
-  lend: number
-  return: number
-  repair: number
-  retire: number
-}> | null>(null)
+const monthlyStats = ref<{
+  items: Array<{
+    label: string
+    stockIn: number
+    checkOut: number
+    transfer: number
+    lend: number
+    return: number
+    repair: number
+    retire: number
+  }>
+  summary: {
+    label: string
+    stockIn: number
+    checkOut: number
+    transfer: number
+    lend: number
+    return: number
+    repair: number
+    retire: number
+  } | null
+  useMonthly: boolean
+} | null>(null)
 const pageLoading = ref(true)
 const recordsLoading = ref(true)
 const multiExpanded = ref(false)
+const monthlyStartDate = ref('')
+const monthlyEndDate = ref('')
 
 const totalTarget = computed(() => stats.value?.totalCount ?? 0)
 const stockTarget = computed(() => stats.value?.inStockCount ?? 0)
@@ -304,12 +342,12 @@ onMounted(async () => {
       apiRequest<Stats>('/api/dashboard/stats'),
       apiRequest<any>('/api/dashboard/notifications'),
       apiRequest<any>('/api/dashboard/recent-records'),
-      apiRequest<{ months: any[] }>('/api/dashboard/monthly-stats'),
+      apiRequest<any>('/api/dashboard/monthly-stats'),
     ])
     stats.value = s
     notifications.value = n
     records.value = r.records ?? []
-    monthlyStats.value = m.months ?? []
+    monthlyStats.value = m
   } catch (e: any) {
     console.error('[Dashboard] 数据加载失败', e)
   } finally {
@@ -317,6 +355,24 @@ onMounted(async () => {
     recordsLoading.value = false
   }
 })
+
+async function loadMonthlyStats() {
+  try {
+    const params = new URLSearchParams()
+    if (monthlyStartDate.value) params.set('startDate', monthlyStartDate.value)
+    if (monthlyEndDate.value) params.set('endDate', monthlyEndDate.value)
+    const m = await apiRequest<any>(`/api/dashboard/monthly-stats?${params.toString()}`)
+    monthlyStats.value = m
+  } catch (e: any) {
+    console.error('[Dashboard] 月度统计加载失败', e)
+  }
+}
+
+function resetMonthlyRange() {
+  monthlyStartDate.value = ''
+  monthlyEndDate.value = ''
+  loadMonthlyStats()
+}
 
 const pieColors = ['#4f46e5', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4']
 
@@ -451,7 +507,7 @@ const barOption = computed(() => {
   }
 })
 
-const monthlyColors: Record<string, string> = {
+const monthlyColors = {
   入库: '#4f46e5',
   出库: '#10b981',
   调拨: '#f59e0b',
@@ -459,11 +515,14 @@ const monthlyColors: Record<string, string> = {
   归还: '#06b6d4',
   维修: '#ef4444',
   报废: '#64748b',
-}
+} as const
 
 const monthlyOption = computed(() => {
-  const months = monthlyStats.value ?? []
-  const seriesDefs: Array<{ name: string; key: keyof typeof months[number]; color: string }> = [
+  const items = monthlyStats.value?.items ?? []
+  const summary = monthlyStats.value?.summary
+  // 将明细 + 汇总拼在一起
+  const allItems = summary ? [...items, summary] : items
+  const seriesDefs: Array<{ name: string; key: keyof typeof items[number]; color: string }> = [
     { name: '入库', key: 'stockIn', color: monthlyColors['入库'] },
     { name: '出库', key: 'checkOut', color: monthlyColors['出库'] },
     { name: '调拨', key: 'transfer', color: monthlyColors['调拨'] },
@@ -477,7 +536,7 @@ const monthlyOption = computed(() => {
       left: 24,
       right: 20,
       top: 48,
-      bottom: 44,
+      bottom: 60,
       containLabel: true,
     },
     tooltip: { trigger: 'axis', borderRadius: 8 },
@@ -490,9 +549,9 @@ const monthlyOption = computed(() => {
     animationDelay: (idx: number) => idx * 60,
     xAxis: {
       type: 'category',
-      data: months.map((m) => m.month),
+      data: allItems.map((m) => m.label),
       axisTick: { alignWithLabel: true },
-      axisLabel: { color: '#94a3b8' },
+      axisLabel: { color: '#94a3b8', rotate: allItems.length > 15 ? 45 : 0 },
       axisLine: { lineStyle: { color: '#e2e8f0' } },
     },
     yAxis: {
@@ -507,8 +566,15 @@ const monthlyOption = computed(() => {
     series: seriesDefs.map((s) => ({
       name: s.name,
       type: 'bar',
-      data: months.map((m) => m[s.key]),
-      itemStyle: { borderRadius: [4, 4, 0, 0], color: s.color },
+      data: allItems.map((m, mIdx) => ({
+        value: m[s.key],
+        // 汇总行用不同样式
+        itemStyle: mIdx === allItems.length - 1 && summary ? {
+          borderRadius: [4, 4, 0, 0],
+          color: s.color,
+          opacity: 0.6,
+        } : { borderRadius: [4, 4, 0, 0], color: s.color },
+      })),
       barMaxWidth: 24,
     })),
   }
@@ -604,6 +670,21 @@ const monthlyOption = computed(() => {
   opacity: 0;
   animation: ca-stagger-in 0.5s var(--ca-ease-out-expo) forwards;
   animation-delay: 600ms;
+}
+
+.monthly-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.monthly-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .monthly-chart {

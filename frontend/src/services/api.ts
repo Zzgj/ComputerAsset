@@ -34,7 +34,7 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   const res = await fetch(`${getApiBaseURL()}${path}`, {
     method: options.method ?? 'GET',
     headers: {
-      ...(options.headers ?? {}),
+      ...options.headers,
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     },

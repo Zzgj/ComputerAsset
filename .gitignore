@@ -17,6 +17,7 @@ backend/prisma/.prisma/
 
 # SQLite database & backups
 backend/data/*.db
+backend/data/backups/
 *.db
 backup/
 backup_*/

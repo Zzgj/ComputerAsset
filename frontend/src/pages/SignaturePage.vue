@@ -101,6 +101,7 @@ const route = useRoute()
 
 const info = ref({
   recordId: '',
+  signToken: '',
   assetCode: '',
   userName: '',
   department: '',
@@ -213,6 +214,7 @@ onMounted(async () => {
   signKind.value = String(q.kind ?? '').trim()
   info.value = {
     recordId: String(q.recordId ?? ''),
+    signToken: String(q.token ?? ''),
     assetCode: String(q.assetCode ?? ''),
     userName: String(q.userName ?? ''),
     department: String(q.department ?? ''),
@@ -250,8 +252,9 @@ onUnmounted(() => {
 async function loadRecordState() {
   loading.value = true
   try {
+    const tokenQuery = info.value.signToken ? `?token=${encodeURIComponent(info.value.signToken)}` : ''
     const data = await apiRequest<{ record: any }>(
-      `/api/operations/signature-record/${Number(info.value.recordId)}`,
+      `/api/operations/signature-record/${Number(info.value.recordId)}${tokenQuery}`,
       { token: null },
     )
     const record = data.record
@@ -368,6 +371,7 @@ async function submitSignature() {
       body: {
         recordId: Number(info.value.recordId),
         signatureImage: dataUrl,
+        ...(info.value.signToken ? { signToken: info.value.signToken } : {}),
       },
     })
     submitted.value = true

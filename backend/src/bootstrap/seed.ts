@@ -261,4 +261,59 @@ export async function ensureSeed() {
       },
     })
   }
+
+  // 一次性为已有 operations.execute 的角色补全 operations.transfer_undo 权限
+  const transferUndoBackfillDone = await prisma.systemConfig.findUnique({
+    where: { configKey: 'data_fix.backfill_transfer_undo_permission_v1' },
+  })
+  if (!transferUndoBackfillDone) {
+    const roles = await prisma.accessRole.findMany({
+      where: { bypassAll: false },
+      select: { id: true, permissions: { select: { key: true } } },
+    })
+    for (const role of roles) {
+      const existing = new Set(role.permissions.map((p) => p.key))
+      if (existing.has('operations.execute') && !existing.has('operations.transfer_undo')) {
+        await prisma.accessRolePermission.create({ data: { roleId: role.id, key: 'operations.transfer_undo' } })
+      }
+    }
+    await prisma.systemConfig.create({
+      data: {
+        configKey: 'data_fix.backfill_transfer_undo_permission_v1',
+        configValue: new Date().toISOString(),
+        description: '一次性权限回填：为已有业务管理角色补全 operations.transfer_undo',
+      },
+    })
+  }
+
+  // 一次性为业务管理角色补全 assets.delete / excel.import
+  // 背景：迁移 20260401160000_rbac_access_roles 里「运维管理员」本应包含这两项，
+  // 但现网库里缺失，导致运维管理员无法删除资产、导入 Excel 直接 403。
+  const corePermsBackfillDone = await prisma.systemConfig.findUnique({
+    where: { configKey: 'data_fix.backfill_core_admin_permissions_v1' },
+  })
+  if (!corePermsBackfillDone) {
+    const CORE_ADMIN_PERMS = ['assets.delete', 'excel.import']
+    const roles = await prisma.accessRole.findMany({
+      where: { bypassAll: false },
+      select: { id: true, permissions: { select: { key: true } } },
+    })
+    for (const role of roles) {
+      const existing = new Set(role.permissions.map((p) => p.key))
+      // 只补「业务管理型」角色（有 operations.execute），不动只读访客
+      if (!existing.has('operations.execute')) continue
+      for (const perm of CORE_ADMIN_PERMS) {
+        if (!existing.has(perm)) {
+          await prisma.accessRolePermission.create({ data: { roleId: role.id, key: perm } })
+        }
+      }
+    }
+    await prisma.systemConfig.create({
+      data: {
+        configKey: 'data_fix.backfill_core_admin_permissions_v1',
+        configValue: new Date().toISOString(),
+        description: '一次性权限回填：为业务管理角色补全 assets.delete / excel.import',
+      },
+    })
+  }
 }

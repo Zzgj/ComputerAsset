@@ -372,7 +372,7 @@
             >
               <el-tag type="warning" effect="light" size="small">未签名确认</el-tag>
             </div>
-            <div v-if="r.action === 'transfer' && isSuperAdmin && canUndoTransfer(r.id)" class="timeline-undo">
+            <div v-if="r.action === 'transfer' && canTransferUndo && canUndoTransfer(r.id)" class="timeline-undo">
               <el-button
                 type="danger"
                 size="small"
@@ -753,7 +753,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import QRCode from 'qrcode'
 import { useRoute, useRouter } from 'vue-router'
 import { apiRequest } from '../services/api'
@@ -762,7 +762,7 @@ import { useAuthStore } from '../stores/auth'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import DepartmentCascader from '../components/DepartmentCascader.vue'
 import EmployeePicker from '../components/EmployeePicker.vue'
-import { getPublicBaseURL, getBaseUrlForMode, loadExternalBaseUrl, getCachedExternalBaseUrl } from '../lib/publicBaseUrl'
+import { getBaseUrlForMode, loadExternalBaseUrl, getCachedExternalBaseUrl } from '../lib/publicBaseUrl'
 import { copyTextToClipboardWithToast } from '../lib/clipboard'
 import { formatDepartmentDisplayLabel } from '../lib/departmentDisplay'
 
@@ -796,7 +796,7 @@ const canOperations = computed(() => authStore.can('operations.execute'))
 const canEditAsset = computed(() => authStore.can('assets.write'))
 const canManualRecord = computed(() => canEditAsset.value && canOperations.value)
 const canDeleteAsset = computed(() => authStore.can('assets.delete'))
-const isSuperAdmin = computed(() => authStore.can('assets.delete') || authStore.can('users.write'))
+const canTransferUndo = computed(() => authStore.can('operations.transfer_undo'))
 const manualRecordCount = computed(
   () => records.value.filter((record) => record.action === 'manual_note').length,
 )
@@ -883,12 +883,39 @@ const pendingSignParams = computed(() => {
   return params
 })
 
-const pendingSignUrl = computed(() => {
-  const params = pendingSignParams.value
-  if (!params) return ''
-  const baseUrl = getBaseUrlForMode(pendingLinkMode.value)
-  return `${baseUrl}/sign?${params.toString()}`
-})
+/** 取签字防枚举 token（后端 HMAC 生成，避免 recordId 被匿名枚举） */
+async function fetchSignToken(recordId: number): Promise<string> {
+  try {
+    const data = await apiRequest<{ token: string }>(`/api/operations/sign-token/${recordId}`)
+    return data.token ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 待签字链接（含 token）。
+ * 必须带 token，否则在 SIGN_LINK_STRICT 严格模式下扫码会直接 403。
+ * token 需要请求后端，因此用 ref + watch 异步维护，而不是同步 computed。
+ */
+const pendingSignUrl = ref('')
+
+watch(
+  [pendingSignParams, pendingLinkMode],
+  async () => {
+    const params = pendingSignParams.value
+    if (!params) {
+      pendingSignUrl.value = ''
+      return
+    }
+    const recordId = Number(params.get('recordId'))
+    const token = Number.isFinite(recordId) && recordId > 0 ? await fetchSignToken(recordId) : ''
+    if (token) params.set('token', token)
+    const baseUrl = getBaseUrlForMode(pendingLinkMode.value)
+    pendingSignUrl.value = `${baseUrl}/sign?${params.toString()}`
+  },
+  { immediate: true },
+)
 
 const canShowExternalToggle = computed(() => hasExternalUrl.value && asset.value?.status === 'pending_confirmation' && !!pendingSignParams.value)
 
@@ -926,6 +953,7 @@ async function regenerateTransferQr() {
   const { recordId, userName, departmentId, remark } = transferQrParams.value
   const deptLabel = formatDepartmentDisplayLabel(departmentId, departments.value, campuses.value)
   const baseUrl = getBaseUrlForMode(transferLinkMode.value)
+  const signToken = await fetchSignToken(recordId)
   const params = new URLSearchParams({
     recordId: String(recordId),
     assetCode: asset.value?.assetCode ?? '',
@@ -934,6 +962,7 @@ async function regenerateTransferQr() {
     time: new Date().toLocaleString(),
     remark,
     kind: 'transfer',
+    ...(signToken ? { token: signToken } : {}),
   })
   const signUrl = `${baseUrl}/sign?${params.toString()}`
   transferQrSignUrl.value = signUrl
@@ -1083,8 +1112,12 @@ const editCoreDialogVisible = ref(false)
 const submittingEditCore = ref(false)
 const submittingTransferUndo = ref(false)
 
-/** 判断某条 transfer 记录是否是最近的调拨（仅最近一条可撤销） */
+/** 已撤销的调拨记录 ID 集合（前端内存标记，reload 后清空） */
+const undoneTransferIds = ref<Set<number>>(new Set())
+
+/** 判断某条 transfer 记录是否可撤销 */
 function canUndoTransfer(recordId: number): boolean {
+  if (undoneTransferIds.value.has(recordId)) return false
   const transferRecords = records.value
     .filter((r: any) => r.action === 'transfer')
     .sort((a: any, b: any) => new Date(b.actionDate).getTime() - new Date(a.actionDate).getTime())
@@ -1112,6 +1145,7 @@ async function submitTransferUndo(recordId: number) {
       },
     })
     ElMessage.success('调拨已撤销')
+    undoneTransferIds.value.add(recordId)
     await reload()
   } catch (e: any) {
     ElMessage.error(e?.message ?? '撤销调拨失败')

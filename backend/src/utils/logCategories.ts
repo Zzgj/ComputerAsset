@@ -52,6 +52,15 @@ export function operationLogWhereForCategory(category: string | undefined): Pris
     case 'system':
       return { OR: [{ targetType: 'SystemConfig' }, { targetType: 'Backup' }] }
     default:
-      return undefined
+      // 未知分类不能返回 undefined —— 那会让调用方跳过过滤、返回全量日志，
+      // 表现为「筛选静默失效」。这里返回一个必然为空的条件下，
+      // 让非法参数得到「0 条」而不是「全部」。
+      return { id: -1 }
   }
+}
+
+/** 是否为合法的分类 key（含 all） */
+export function isValidLogCategory(category: string | undefined): boolean {
+  if (!category || category === 'all') return true
+  return LOG_CATEGORY_OPTIONS.some((o) => o.key === category)
 }

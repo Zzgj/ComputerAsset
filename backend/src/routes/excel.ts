@@ -1,15 +1,17 @@
 import type { Request, Response } from 'express'
 import { Router } from 'express'
 import multer from 'multer'
-import xlsx from 'xlsx'
-import { randomUUID } from 'crypto'
+import xlsx from 'xlsx-js-style'
+import { createHash, randomUUID } from 'crypto'
 
 import { prisma } from '../prisma'
 import { requireAuth, requirePermission } from '../middleware/auth'
+import type { AccessAuth } from '../auth/accessContext'
+import { applyCampusScopeToAssetWhere, applyCampusScopeToRecordWhere } from '../auth/accessContext'
 import type { AssetTemplate, Department } from '@prisma/client'
 import { AssetRecordAction, AssetStatus } from '@prisma/client'
+import { hasDateRange, parseDateRange } from '../utils/dateRange'
 import {
-  buildDepartmentPathMap,
   computeDepartmentDisplayPath,
   departmentPathWithoutCampus,
   type DepartmentWithCampus,
@@ -851,6 +853,7 @@ excelRouter.post(
   upload.single('file'),
   async (req, res) => {
     const authUser = (req as any).auth as { id: number }
+    const access = req.access as AccessAuth
     if (!req.file) badRequest('file is required')
 
     const workbook = xlsx.read(req.file.buffer, { type: 'buffer', cellDates: true })
@@ -1026,6 +1029,10 @@ excelRouter.post(
       )
     }
 
+    // 文件指纹：同一份 Excel 重复导入时 requestId 稳定，可被现有幂等逻辑拦住，
+    // 避免重复写入流转记录（原实现用 randomUUID，每次都不同）。
+    const fileFingerprint = createHash('sha256').update(req.file.buffer).digest('hex').slice(0, 16)
+
     const result = await prisma.$transaction(async (tx) => {
       let all = await tx.assetTemplate.findMany()
       let templateIndexes = buildTemplateIndexes(all)
@@ -1081,6 +1088,10 @@ excelRouter.post(
 
       let imported = 0
       let skippedCount = 0
+      /** 因「同一文件已导入过」而跳过的行数（不算失败，也不算成功） */
+      let repeatedCount = 0
+      /** 命中已有 assetCode、字段被覆盖的行数（导入是 upsert，会静默改写） */
+      let updatedCount = 0
       const skippedRows: ImportSkipItem[] = []
       const reasonCounter = new Map<string, number>()
       const seenSerialToAssetCode = new Map<string, string>()
@@ -1144,6 +1155,19 @@ excelRouter.post(
         }
 
         const campusName = String(row['园区'] ?? row['campus'] ?? '').trim() || '泰鼎'
+        // 园区范围校验：受限园区用户不能把资产导入到无权访问的园区，
+        // 也不允许通过导入凭空创建新园区（否则越权会绕过 RBAC）。
+        const knownCampus = await tx.campus.findUnique({ where: { name: campusName }, select: { id: true } })
+        if (knownCampus) {
+          if (!access.bypassAll && !access.campusesAll && !access.campusIds.includes(knownCampus.id)) {
+            pushSkip({ row: i + 2, reason: `园区「${campusName}」不在当前账号的园区范围内`, assetCode })
+            continue
+          }
+        } else if (!access.bypassAll) {
+          // 新建园区属于高权限动作，仅超级管理员可通过导入触发
+          pushSkip({ row: i + 2, reason: `园区「${campusName}」不存在，仅超级管理员可在导入时新建园区`, assetCode })
+          continue
+        }
         const campusRow = await ensureCampusByName(tx, campusName)
         const deptLine = String(row['部门'] ?? row['department'] ?? row['departmentName'] ?? '').trim() || '未分配'
         const dept = await resolveDepartmentForImport(tx, campusRow.id, deptLine, deptSortRef)
@@ -1184,6 +1208,12 @@ excelRouter.post(
         }
 
         let asset: { id: number; status: AssetStatus; currentUserName: string; departmentId: number }
+        // 导入语义是 upsert：assetCode 已存在时会把设备类型/品牌/型号/采购日期等
+        // 字段整体覆盖。这里先记录「这是覆盖而非新建」，便于回报给用户。
+        const existedBefore = await tx.asset.findUnique({
+          where: { assetCode },
+          select: { id: true },
+        })
         try {
           asset = await tx.asset.upsert({
             where: { assetCode },
@@ -1227,17 +1257,56 @@ excelRouter.post(
         } catch (e: any) {
           const code = String(e?.code ?? '')
           const targets: unknown[] = Array.isArray(e?.meta?.target) ? e.meta.target : []
-          const bySerial = targets.some((t) => String(t).includes('serialNumber'))
-          if (code === 'P2002' && bySerial) {
-            pushSkip({ row: i + 2, reason: '序列号已存在（数据库唯一约束）', assetCode })
+          const targetText = targets.map((t) => String(t)).join(',')
+          const bySerial = targetText.includes('serialNumber') || String(e?.meta?.field_name ?? '').includes('serialNumber')
+          const byAssetCode = targetText.includes('assetCode') || String(e?.meta?.field_name ?? '').includes('assetCode')
+          if (code === 'P2002') {
+            // 行级唯一冲突一律跳过该行并回报原因，不能让整批导入失败：
+            // 重复导入同一份 Excel 是最常见的操作，整批 400 会让用户丢失全部已校验信息。
+            if (byAssetCode) {
+              pushSkip({ row: i + 2, reason: '电脑编号已存在（数据库唯一约束）', assetCode })
+              continue
+            }
+            if (bySerial) {
+              pushSkip({ row: i + 2, reason: '序列号已存在（数据库唯一约束）', assetCode })
+              continue
+            }
+            pushSkip({ row: i + 2, reason: '唯一约束冲突（数据库约束）', assetCode })
             continue
           }
           throw e
         }
 
+        if (existedBefore) updatedCount++
+
         if (!skipDefaultFlowRecords) {
           // 用于时间轴排序：先写入“入库”，再写入实际状态对应的流转记录
           const baseActionDate = new Date()
+
+          // requestId 使用「文件指纹 + 行号」，同一份 Excel 重复导入时值稳定。
+          // AssetRecord.requestId 是 @unique，因此必须先查重再写，
+          // 否则重复导入会抛 P2002 被全局 errorHandler 转成整批 400。
+          const stockInRequestId = `import-${fileFingerprint}-${i}-stock_in`
+          const statusRequestId = `import-${fileFingerprint}-${i}-status`
+          const existingRequestIds = new Set(
+            (
+              await tx.assetRecord.findMany({
+                where: { requestId: { in: [stockInRequestId, statusRequestId] } },
+                select: { requestId: true },
+              })
+            ).map((r) => r.requestId),
+          )
+          // 逐条判断：in_stock 行只写 status 一条，其它状态会额外补 stock_in。
+          // 只要本行应有的记录都已存在，就跳过流转写入（避免 P2002 整批失败）。
+          const statusAlready = existingRequestIds.has(statusRequestId)
+          const stockInAlready = existingRequestIds.has(stockInRequestId)
+          if (statusAlready) {
+            // 主状态记录已存在 → 这行之前已完整导入过。
+            // 注意：这里不能 imported++，否则前端会显示「成功导入 N 条」但实际什么都没做，
+            // 用户会误以为重复导入覆盖了数据。改为计入「已存在跳过」。
+            repeatedCount++
+            continue
+          }
 
           let finalAction: AssetRecordAction = AssetRecordAction.stock_in
           let recordUserName = asset.currentUserName
@@ -1266,7 +1335,7 @@ excelRouter.post(
 
           if (status !== AssetStatus.in_stock) {
             // 先补一条入库（避免出现“只有领用没有入库”的观感问题）
-            if (!stockInAssetsCache.has(asset.id)) {
+            if (!stockInAlready && !stockInAssetsCache.has(asset.id)) {
               const hasStockIn = await tx.assetRecord.findFirst({
                 where: { assetId: asset.id, action: AssetRecordAction.stock_in },
                 select: { id: true },
@@ -1285,7 +1354,7 @@ excelRouter.post(
                     proofImage: undefined,
                     remark: excelSourceRemark,
                     operatorId: authUser.id,
-                    requestId: `import-${randomUUID()}-${i}-stock_in`,
+                    requestId: stockInRequestId,
                   },
                 })
                 stockInAssetsCache.add(asset.id)
@@ -1304,7 +1373,7 @@ excelRouter.post(
               proofImage: undefined,
               remark: excelSourceRemark,
               operatorId: authUser.id,
-              requestId: `import-${randomUUID()}-${i}-status`,
+              requestId: statusRequestId,
             },
           })
         }
@@ -1327,9 +1396,37 @@ excelRouter.post(
             .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason, 'zh-CN'))
         : undefined
 
+      // 导入属于高风险批量写入，必须留审计痕迹（原实现完全没有 OperationLog）
+      await tx.operationLog.create({
+        data: {
+          operatorId: authUser.id,
+          action: 'Excel 导入',
+          targetType: 'Asset',
+          targetId: 0,
+          detail: {
+            fileName: req.file?.originalname ?? '',
+            fileFingerprint,
+            assetSheet: assetSheetName,
+            recordSheet: recordSheetName,
+            detectedRows,
+            imported,
+            importedRecords: backupRecordResult?.imported ?? 0,
+            createdTemplates: templatesCreated,
+            skippedCount,
+            repeatedCount,
+            updatedCount,
+          },
+          ipAddress: req.ip ?? 'unknown',
+        },
+      })
+
       return {
         detectedRows,
         imported,
+        /** 已存在而跳过（重复导入同一文件时的正常结果） */
+        repeatedCount,
+        /** 命中已有 assetCode、字段被覆盖的行数（>0 说明改动了历史数据） */
+        updatedCount,
         importedRecords: backupRecordResult?.imported ?? 0,
         createdTemplates: templatesCreated,
         invalidRows: skippedCount,
@@ -1447,6 +1544,7 @@ export function sendAssetImportTemplate(_req: Request, res: Response) {
 excelRouter.get('/template', requireAuth, requirePermission('excel.import'), sendAssetImportTemplate)
 
 excelRouter.get('/export', requireAuth, requirePermission('excel.export'), async (req, res) => {
+  const access = req.access as AccessAuth
   const type = typeof req.query.type === 'string' ? req.query.type : 'assets'
 
   if (type === 'assets') {
@@ -1472,8 +1570,13 @@ excelRouter.get('/export', requireAuth, requirePermission('excel.export'), async
 
     const { pathMap: exportPathMap } = await getDepartmentPathSnapshot()
 
+    // 园区范围：受限园区用户只能导出自己园区内的资产
+    const assetWhere: Record<string, unknown> = {}
+    applyCampusScopeToAssetWhere(assetWhere, access)
+
     if (!pageProvided && !pageSizeProvided) {
       assets = await prisma.asset.findMany({
+        where: assetWhere as any,
         orderBy: { id: 'desc' },
         include: { department: { include: { campus: true } }, template: true },
       })
@@ -1493,8 +1596,9 @@ excelRouter.get('/export', requireAuth, requirePermission('excel.export'), async
       if (!Number.isFinite(page) || page < 1) badRequest('page is invalid')
       if (!Number.isFinite(pageSize) || pageSize < 1 || pageSize > 10000) badRequest('pageSize is invalid')
 
-      const total = await prisma.asset.count()
+      const total = await prisma.asset.count({ where: assetWhere as any })
       assets = await prisma.asset.findMany({
+        where: assetWhere as any,
         orderBy: { id: 'desc' },
         skip: (page - 1) * pageSize,
         take: pageSize,
@@ -1561,7 +1665,14 @@ excelRouter.get('/export', requireAuth, requirePermission('excel.export'), async
 
     const { pathMap: exportPathMap } = await getDepartmentPathSnapshot()
 
+    // 园区范围：完整备份同样不能跨园区泄露
+    const backupAssetWhere: Record<string, unknown> = {}
+    applyCampusScopeToAssetWhere(backupAssetWhere, access)
+    const backupRecordWhere: Record<string, unknown> = {}
+    applyCampusScopeToRecordWhere(backupRecordWhere, access)
+
     const assets = await prisma.asset.findMany({
+      where: backupAssetWhere as any,
       orderBy: { id: 'desc' },
       include: { department: { include: { campus: true } }, template: true },
     })
@@ -1599,6 +1710,7 @@ excelRouter.get('/export', requireAuth, requirePermission('excel.export'), async
     const { pathMap: recPathMap } = await getDepartmentPathSnapshot()
 
     const records = await prisma.assetRecord.findMany({
+      where: backupRecordWhere as any,
       orderBy: { actionDate: 'asc' },
       include: { asset: true, department: { include: { campus: true } }, operator: true },
     })
@@ -1643,18 +1755,19 @@ excelRouter.get('/export', requireAuth, requirePermission('excel.export'), async
   }
 
   if (type === 'records') {
-    const startDate = typeof req.query.startDate === 'string' ? new Date(req.query.startDate) : undefined
-    const endDate = typeof req.query.endDate === 'string' ? new Date(req.query.endDate) : undefined
-    if (startDate && Number.isNaN(startDate.getTime())) badRequest('startDate is invalid')
-    if (endDate && Number.isNaN(endDate.getTime())) badRequest('endDate is invalid')
+    // 日期一律按服务器本地自然日解释，截止日取次日零点用 lt（否则 UTC+8 下会漏掉当天 8 点后的记录）
+    const dateRange = parseDateRange(req.query.startDate, req.query.endDate)
+    if (dateRange.invalid) badRequest('日期格式无效，请使用 YYYY-MM-DD')
 
     const where: any = {}
-    if (startDate || endDate) {
+    if (hasDateRange(dateRange)) {
       where.actionDate = {
-        ...(startDate ? { gte: startDate } : {}),
-        ...(endDate ? { lte: endDate } : {}),
+        ...(dateRange.gte ? { gte: dateRange.gte } : {}),
+        ...(dateRange.lt ? { lt: dateRange.lt } : {}),
       }
     }
+    // 园区范围：受限园区用户只能导出自己园区内的流转记录
+    applyCampusScopeToRecordWhere(where, access)
 
     const toNo = (v: unknown) => {
       const s = v === undefined || v === null ? '' : String(v)
@@ -1713,31 +1826,122 @@ excelRouter.get('/export', requireAuth, requirePermission('excel.export'), async
       fileName = `records_p${page}.xlsx`
     }
 
-    const sheet = xlsx.utils.json_to_sheet(
-      records.map((r) => {
-        let 园区 = '暂无'
-        let 部门 = '暂无'
-        if (r.department) {
-          园区 = toNo(r.department.campus?.name)
-          const full = computeDepartmentDisplayPath(r.department as DepartmentWithCampus, recPathMap)
-          部门 = departmentPathWithoutCampus(full) || toNo(r.department.name)
+    // 按模板格式构建出入库记录导出（带样式）
+    const DEVICE_TYPE_LABEL: Record<string, string> = {
+      laptop: '笔记本', desktop: '台式机', aio: '一体机', server: '服务器', other: '其他',
+    }
+
+    const HEADERS = ['序号', '操作类型', '电脑编号', '电脑类型', '使用人', '使用部门', '操作时间', '数量（台）', '备注']
+    const NUM_COLS = HEADERS.length
+
+    // 构建 aoa
+    const aoa: any[][] = []
+    aoa.push([])                                          // Row 0: 空
+    aoa.push(['出入库记录'])                               // Row 1: 标题
+    aoa.push([`导出时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`]) // Row 2: 导出时间
+    aoa.push([])                                          // Row 3: 空
+    aoa.push(HEADERS)                                     // Row 4: 表头
+
+    // 明细数据（序号按导出顺序 1..N，避免把 requestId 这类内部流水号暴露在「序号」列）
+    let seqNo = 0
+    for (const r of records) {
+      seqNo += 1
+      let 部门 = '暂无'
+      if (r.department) {
+        const full = computeDepartmentDisplayPath(r.department as DepartmentWithCampus, recPathMap)
+        部门 = departmentPathWithoutCampus(full) || toNo(r.department.name)
+      }
+      const timeStr = r.actionDate
+        ? r.actionDate.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+        : '暂无'
+      aoa.push([
+        seqNo,
+        clampCell(actionMap[String(r.action)] ?? toNo(r.action)),
+        clampCell(toNo(r.asset?.assetCode)),
+        clampCell(DEVICE_TYPE_LABEL[String(r.asset?.deviceType ?? '')] || '暂无'),
+        clampCell(toNo(r.userName)),
+        clampCell(部门),
+        clampCell(timeStr),
+        1,
+        clampCell(toNo(r.remark)),
+      ])
+    }
+
+    // 合计行
+    const totalRowIdx = aoa.length
+    aoa.push(['合计', '', '', '', '', '', '', records.length, ''])
+    aoa.push([])
+
+    const sheet = xlsx.utils.aoa_to_sheet(aoa)
+
+    // 列宽
+    sheet['!cols'] = [
+      { wch: 36 }, { wch: 12 }, { wch: 18 }, { wch: 10 }, { wch: 12 }, { wch: 24 }, { wch: 22 }, { wch: 10 }, { wch: 30 },
+    ]
+
+    // 合并单元格：标题行（Row 1，跨所有列）
+    sheet['!merges'] = [
+      { s: { r: 1, c: 0 }, e: { r: 1, c: NUM_COLS - 1 } }, // 标题
+      { s: { r: 2, c: 0 }, e: { r: 2, c: NUM_COLS - 1 } }, // 导出时间
+      { s: { r: totalRowIdx, c: 0 }, e: { r: totalRowIdx, c: NUM_COLS - 2 } }, // 合计行合并到倒数第二列
+    ]
+
+    // 样式定义
+    const thinBorder = {
+      top: { style: 'thin', color: { rgb: '000000' } },
+      bottom: { style: 'thin', color: { rgb: '000000' } },
+      left: { style: 'thin', color: { rgb: '000000' } },
+      right: { style: 'thin', color: { rgb: '000000' } },
+    }
+    const titleStyle = {
+      font: { sz: 16, bold: true, name: 'Microsoft YaHei' },
+      alignment: { horizontal: 'center', vertical: 'center' },
+    }
+    const subtitleStyle = {
+      font: { sz: 10, italic: true, name: 'Microsoft YaHei' },
+      alignment: { horizontal: 'center', vertical: 'center' },
+    }
+    const headerStyle = {
+      font: { sz: 11, bold: true, name: 'Microsoft YaHei', color: { rgb: 'FFFFFF' } },
+      fill: { fgColor: { rgb: '4472C4' } },
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: thinBorder,
+    }
+    const dataStyle = {
+      font: { sz: 10, name: 'Microsoft YaHei' },
+      alignment: { vertical: 'center' },
+      border: thinBorder,
+    }
+    const totalStyle = {
+      font: { sz: 11, bold: true, name: 'Microsoft YaHei' },
+      fill: { fgColor: { rgb: 'D9E2F3' } },
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: thinBorder,
+    }
+
+    // 应用样式
+    for (let row = 0; row < aoa.length; row++) {
+      for (let col = 0; col < NUM_COLS; col++) {
+        const cellRef = xlsx.utils.encode_cell({ r: row, c: col })
+        if (!sheet[cellRef]) continue
+        if (row === 1) {
+          sheet[cellRef].s = titleStyle
+        } else if (row === 2) {
+          sheet[cellRef].s = subtitleStyle
+        } else if (row === 4) {
+          sheet[cellRef].s = headerStyle
+        } else if (row === totalRowIdx) {
+          sheet[cellRef].s = totalStyle
+        } else if (row > 4 && row < totalRowIdx) {
+          sheet[cellRef].s = dataStyle
         }
-        return {
-        操作时间: clampCell(r.actionDate ? r.actionDate.toISOString() : '暂无'),
-        操作类型: clampCell(actionMap[String(r.action)] ?? toNo(r.action)),
-        电脑编号: clampCell(toNo(r.asset?.assetCode)),
-        电脑类型: clampCell(deviceTypeZh(r.asset?.deviceType) || '暂无'),
-        用户: clampCell(toNo(r.userName)),
-        园区: clampCell(园区),
-        部门: clampCell(部门),
-        预计归还日期: clampCell(r.expectedReturnDate ? r.expectedReturnDate.toISOString().slice(0, 10) : '暂无'),
-        凭证图片: clampCell(toNo(r.proofImage)),
-        备注: clampCell(toNo(r.remark)),
-        操作人: clampCell(toNo(r.operator?.realName ?? r.operator?.username)),
-        IP: '',
-        }
-      }),
-    )
+      }
+    }
+
+    // 行高
+    sheet['!rows'] = []
+    sheet['!rows'][1] = { hpt: 30 } // 标题行
+    sheet['!rows'][4] = { hpt: 22 } // 表头行
 
     const wb = xlsx.utils.book_new()
     xlsx.utils.book_append_sheet(wb, sheet, '出入库记录')

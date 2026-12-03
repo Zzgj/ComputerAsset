@@ -148,6 +148,14 @@
             <span v-else>{{ row.currentUserName }}</span>
           </template>
         </el-table-column>
+        <el-table-column label="最近使用" min-width="160">
+          <template #default="{ row }">
+            <span v-if="row.records && row.records.length">
+              {{ new Date(row.records[0].actionDate).toLocaleDateString() }}
+            </span>
+            <span v-else style="color: var(--ca-text-muted)">—</span>
+          </template>
+        </el-table-column>
         <el-table-column v-if="colVisible.campus" label="园区" min-width="100">
           <template #default="{ row }">{{ formatText(row.department?.campus?.name) }}</template>
         </el-table-column>

@@ -21,6 +21,7 @@ export const PERMISSIONS = [
   'employees.resign',
   'employees.transfer_campus',
   'batches.manage',
+  'operations.transfer_undo',
 ] as const
 
 export type PermissionKey = (typeof PERMISSIONS)[number]
@@ -47,6 +48,7 @@ export const PERMISSION_LABELS: Record<PermissionKey, string> = {
   'employees.resign': '办理员工离职',
   'employees.transfer_campus': '修改员工园区归属',
   'batches.manage': '管理资产批次',
+  'operations.transfer_undo': '撤销调拨',
 }
 
 export const PERMISSION_DESCRIPTIONS: Partial<Record<PermissionKey, string>> = {
@@ -56,6 +58,7 @@ export const PERMISSION_DESCRIPTIONS: Partial<Record<PermissionKey, string>> = {
   'employees.resign': '办理员工离职：批量标记外部资源关闭、将员工状态置为已离职。受园区范围限制。',
   'employees.transfer_campus': '修改员工所属园区。高权限操作，建议仅授予超级管理员。',
   'batches.manage': '管理资产批次：新建、编辑、删除批次。',
+  'operations.transfer_undo': '撤销已完成的调拨操作，资产恢复为调拨前状态。建议仅授予管理员。',
 }
 
 export function isPermissionKey(s: string): s is PermissionKey {

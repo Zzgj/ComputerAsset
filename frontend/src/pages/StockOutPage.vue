@@ -499,6 +499,13 @@ async function regenerateQr() {
   if (!qrParams.value) return
   const { recordId, assetCode, userName, departmentLabel, remark } = qrParams.value
   const baseUrl = getBaseUrlForMode(linkMode.value)
+  let signToken = ''
+  try {
+    const tk = await apiRequest<{ token: string }>(`/api/operations/sign-token/${recordId}`)
+    signToken = tk.token ?? ''
+  } catch {
+    // token 获取失败时仍生成链接，由后端决定是否拒绝（严格模式下会 403）
+  }
   const params = new URLSearchParams({
     recordId: String(recordId),
     assetCode,
@@ -506,6 +513,7 @@ async function regenerateQr() {
     department: departmentLabel,
     time: new Date().toLocaleString(),
     remark,
+    ...(signToken ? { token: signToken } : {}),
   })
   const signUrl = `${baseUrl}/sign?${params.toString()}`
   qrSignUrl.value = signUrl
