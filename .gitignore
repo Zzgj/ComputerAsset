@@ -61,3 +61,6 @@ frontend/.vite/
 tools/build/
 tools/__pycache__/
 tools/*.spec
+
+# Agent tool scratch output
+.meta_eco/

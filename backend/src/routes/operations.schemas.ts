@@ -33,7 +33,19 @@ export const LendSchema = baseFlow.extend({
   ignoreConflict: z.union([z.boolean(), z.literal('true'), z.literal('1')]).optional(),
 })
 
-export const ReturnSchema = baseFlow
+export const ReturnSchema = baseFlow.extend({
+  /** 归还后设备状态：在库（默认）/ 维修中 / 已报废 */
+  targetStatus: z.enum(['in_stock', 'in_repair', 'retired']).optional(),
+  /** 转入维修中时的故障描述 */
+  faultDescription: z.string().optional(),
+  /** 转入维修中时的维修商，缺省记为「待定」 */
+  repairVendor: z.string().optional(),
+})
+
+export const RepairSchema = baseFlow.extend({
+  faultDescription: z.string().trim().min(1),
+  repairVendor: z.string().trim().min(1),
+})
 
 export const RetireSchema = baseFlow
 

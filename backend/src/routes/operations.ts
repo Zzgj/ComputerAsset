@@ -18,6 +18,7 @@ import {
   PickUpSchema,
   LendSchema,
   ReturnSchema,
+  RepairSchema,
   RetireSchema,
   ConfirmSignatureSchema,
   ManualRecordSchema,
@@ -329,25 +330,74 @@ operationsRouter.post('/lend', requireAuth, requirePermission('operations.execut
 
 operationsRouter.post('/return', requireAuth, requirePermission('operations.execute'), validate({ body: ReturnSchema }), async (req, res) => {
   const body = req.body as any
+  // 归还后设备状态：默认回到在库，可按实机状况直接转入维修中或报废
+  const targetStatus: AssetStatus = body.targetStatus ?? AssetStatus.in_stock
+  const faultDescription = typeof body.faultDescription === 'string' ? body.faultDescription.trim() : ''
+  const repairVendor = typeof body.repairVendor === 'string' ? body.repairVendor.trim() : ''
+  const userRemark = typeof body.remark === 'string' ? body.remark.trim() : ''
 
   await runFlowOperation(req, res, {
     requestId: body.requestId,
     assetId: body.assetId,
     logAction: FLOW_LOG_ACTIONS.return,
     recordAction: AssetRecordAction.return,
-    async mutate(asset, tx) {
+    async mutate(asset, tx, { now }) {
       if (asset.status !== AssetStatus.in_use && asset.status !== AssetStatus.borrowed) {
         badRequest('Asset must be in_use or borrowed for return')
       }
+      if (targetStatus === AssetStatus.in_repair && !faultDescription) {
+        badRequest('归还后状态选择「维修中」时必须填写故障描述')
+      }
+
       const unassignedDepartmentId = await getUnassignedDepartmentIdForCampus(tx, asset.department.campusId)
+
+      if (targetStatus === AssetStatus.in_repair) {
+        // 归还即送修：同事务补一条维修记录，否则后续「维修完成」找不到本次维修
+        await tx.repairRecord.create({
+          data: {
+            assetId: asset.id,
+            faultDescription,
+            repairVendor: repairVendor || '待定',
+            repairCost: 0,
+            repairResult: RepairResult.fixed,
+            startDate: now,
+            endDate: now,
+            remark: userRemark || undefined,
+          },
+        })
+      }
+
+      // 维修中保留原部门归属（便于按部门追溯在修设备），其余状态回到园区「未分配」
+      const nextDepartmentId =
+        targetStatus === AssetStatus.in_repair ? asset.departmentId : unassignedDepartmentId
+      const statusNote =
+        targetStatus === AssetStatus.in_repair
+          ? '归还后状态：维修中'
+          : targetStatus === AssetStatus.retired
+            ? '归还后状态：已报废'
+            : ''
+
       return {
-        updateData: { status: AssetStatus.in_stock, currentUserName: '', currentEmployeeId: null, departmentId: unassignedDepartmentId },
+        updateData: {
+          status: targetStatus,
+          currentUserName: '',
+          currentEmployeeId: null,
+          departmentId: nextDepartmentId,
+        },
         expectedStatus: [AssetStatus.in_use, AssetStatus.borrowed],
         recordData: {
           userName: asset.currentUserName,
           employeeId: asset.currentEmployeeId,
           departmentId: asset.departmentId,
-          remark: typeof body.remark === 'string' ? body.remark : undefined,
+          remark: [userRemark, statusNote].filter(Boolean).join('；') || undefined,
+          faultDescription: faultDescription || undefined,
+        },
+        logDetail: {
+          from: asset.status,
+          to: targetStatus,
+          remark: userRemark || undefined,
+          faultDescription: faultDescription || undefined,
+          repairVendor: targetStatus === AssetStatus.in_repair ? repairVendor || '待定' : undefined,
         },
       }
     },
@@ -535,75 +585,66 @@ operationsRouter.post('/stock-transfer', requireAuth, requirePermission('operati
   res.json(result)
 })
 
-operationsRouter.post('/repair', requireAuth, requirePermission('operations.execute'), async (req, res) => {
-  const access = req.access!
-  const authUser = req.auth!
+operationsRouter.post('/repair', requireAuth, requirePermission('operations.execute'), validate({ body: RepairSchema }), async (req, res) => {
   const body = req.body as any
-  if (typeof body.requestId !== 'string') badRequest('requestId is required')
-  const assetId = toInt(body.assetId)
-  if (!assetId) badRequest('assetId is required')
-  if (typeof body.faultDescription !== 'string' || body.faultDescription.trim() === '') badRequest('faultDescription is required')
-  if (typeof body.repairVendor !== 'string' || body.repairVendor.trim() === '') badRequest('repairVendor is required')
+  const faultDescription = body.faultDescription.trim()
+  const repairVendor = body.repairVendor.trim()
 
-  const exist = await prisma.assetRecord.findUnique({ where: { requestId: body.requestId } })
-  if (exist) return res.json({ alreadyProcessed: true, assetRecord: exist })
+  await runFlowOperation(req, res, {
+    requestId: body.requestId,
+    assetId: body.assetId,
+    logAction: '送修',
+    recordAction: AssetRecordAction.repair,
+    async mutate(asset, tx, { now }) {
+      if (asset.status === AssetStatus.retired) badRequest('已报废资产不能送修')
+      if (asset.status === AssetStatus.in_repair) badRequest('资产已在维修中，请使用「维修完成」')
+      // 待领用 / 待签字确认是未完成的流转中间态，直接送修会让签字记录永远悬空，
+      // 必须先走完（或撤销）当前流程再送修。
+      if (
+        asset.status === AssetStatus.waiting_pickup ||
+        asset.status === AssetStatus.pending_confirmation
+      ) {
+        badRequest('资产处于待领用 / 待签字确认流程中，请先完成或撤销该流程后再送修')
+      }
 
-  const now = new Date()
+      const repair = await tx.repairRecord.create({
+        data: {
+          assetId: asset.id,
+          faultDescription,
+          repairVendor,
+          repairCost: 0,
+          repairResult: RepairResult.fixed,
+          startDate: now,
+          endDate: now,
+          remark: typeof body.remark === 'string' ? body.remark : undefined,
+        },
+      })
 
-  const result = await prisma.$transaction(async (tx) => {
-    const asset = await tx.asset.findUnique({
-      where: { id: assetId },
-      include: { department: { select: { campusId: true } } },
-    })
-    if (!asset) badNotFound('Asset not found')
-    assertCampusAccess(access, asset.department.campusId)
-
-    await updateAssetWithVersion(tx, asset, { status: AssetStatus.in_repair })
-
-    const repair = await tx.repairRecord.create({
-      data: {
-        assetId,
-        faultDescription: body.faultDescription,
-        repairVendor: body.repairVendor,
-        repairCost: 0,
-        repairResult: RepairResult.fixed,
-        startDate: now,
-        endDate: now,
-        remark: typeof body.remark === 'string' ? body.remark : undefined,
-      },
-    })
-
-    const assetRecord = await tx.assetRecord.create({
-      data: {
-        assetId,
-        action: AssetRecordAction.repair,
-        userName: asset.currentUserName,
-        employeeId: asset.currentEmployeeId,
-        departmentId: asset.departmentId,
-        actionDate: now,
-        expectedReturnDate: undefined,
-        proofImage: undefined,
-        remark: typeof body.remark === 'string' ? body.remark : undefined,
-        operatorId: authUser.id,
-        requestId: body.requestId,
-      },
-    })
-
-    await tx.operationLog.create({
-      data: {
-        operatorId: authUser.id,
-        action: '送修',
-        targetType: 'Asset',
-        targetId: assetId,
-        detail: { from: asset.status, to: AssetStatus.in_repair, faultDescription: body.faultDescription },
-        ipAddress: req.ip ?? 'unknown',
-      },
-    })
-
-    return { assetId, repairId: repair.id, assetRecord }
+      return {
+        updateData: { status: AssetStatus.in_repair },
+        // 并发保护：状态在此期间被他人改动时返回 409，而不是静默覆盖
+        expectedStatus: [
+          AssetStatus.in_stock,
+          AssetStatus.in_use,
+          AssetStatus.borrowed,
+        ],
+        recordData: {
+          userName: asset.currentUserName,
+          employeeId: asset.currentEmployeeId,
+          departmentId: asset.departmentId,
+          remark: typeof body.remark === 'string' ? body.remark : undefined,
+          // 故障描述落到流转记录，资产详情时间线可直接展示
+          faultDescription,
+        },
+        logDetail: {
+          from: asset.status,
+          to: AssetStatus.in_repair,
+          faultDescription,
+          repairId: repair.id,
+        },
+      }
+    },
   })
-
-  res.json(result)
 })
 
 operationsRouter.post('/repair-done', requireAuth, requirePermission('operations.execute'), async (req, res) => {
@@ -636,7 +677,8 @@ operationsRouter.post('/repair-done', requireAuth, requirePermission('operations
 
     const repair = await tx.repairRecord.findFirst({
       where: { assetId },
-      orderBy: { startDate: 'desc' },
+      // startDate 可能同毫秒（归还转维修与送修），加 id 兜底保证总是取最新一条
+      orderBy: [{ startDate: 'desc' }, { id: 'desc' }],
     })
     if (!repair) badRequest('RepairRecord not found for this asset')
 

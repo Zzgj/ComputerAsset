@@ -45,7 +45,7 @@ Do not run multiple pnpm commands concurrently inside the same subproject; simul
 
 Use strict TypeScript, two-space indentation, semicolon-free formatting, and a 100-character preferred line width. Name Vue components in PascalCase, composables with a `use` prefix, and functions and variables in camelCase. Name tests `*.test.ts`. Add regression coverage for backend fixes and route-level behavior when practical. Frontend and end-to-end tests are not currently configured, so document manual UI verification.
 
-The v1.6.5 baseline passes 50 backend tests (5 files), backend compilation, backend production startup (`pnpm start`), frontend type checking, and frontend build. Existing frontend lint debt is 211 ESLint errors, largely historical explicit `any` usage in pages that predate v1.6.5. Do not introduce new violations, and distinguish baseline failures from changes made in the current task. There is currently no CI workflow.
+The v1.6.6 baseline passes 64 backend tests (7 files), backend compilation, backend production startup (`pnpm start`), frontend type checking, and frontend build. Existing frontend lint debt is 211 ESLint errors, largely historical explicit `any` usage in pages that predate v1.6.5. Do not introduce new violations, and distinguish baseline failures from changes made in the current task. There is currently no CI workflow.
 
 ## Commit, Review, and Security Guidelines
 

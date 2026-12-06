@@ -8,7 +8,7 @@
 
 Covers the full lifecycle of computer assets from stock-in to retirement, with visual dashboards, fine-grained access control, and complete audit trails.
 
-[![Version](https://img.shields.io/badge/version-1.6.5-blue.svg)](https://github.com/Zzgj/ComputerAsset)
+[![Version](https://img.shields.io/badge/version-1.6.6-blue.svg)](https://github.com/Zzgj/ComputerAsset)
 [![License](https://img.shields.io/badge/license-ISC-green.svg)](https://opensource.org/licenses/ISC)
 [![Node](https://img.shields.io/badge/node-%3E%3D20.19.0-brightgreen.svg)](https://nodejs.org/)
 [![Vue](https://img.shields.io/badge/Vue-3.5-4FC08D.svg?logo=vue.js)](https://vuejs.org/)
@@ -52,9 +52,9 @@ Covers the full lifecycle of computer assets from stock-in to retirement, with v
 - **Stock-in Management** — Supports auto-fill from device templates and bulk Excel import
 - **Batch Management** — Tag a set of computers stocked in together as a single batch (auto-generated batch number `BAT-YYYYMM-NNN`) for later traceability
 - **Check-out / Assignment** — Direct check-out or assign as pending pickup; after confirming pickup, a QR code scan is required to sign the handover form
-- **Borrow / Return** — Complete borrow and return workflow
-- **Transfer** — Cross-department / cross-campus asset transfers, with QR code signature confirmation and cross-campus message notifications
-- **Maintenance Management** — Send for repair / mark repair complete, with repair result recording
+- **Borrow / Return** — Complete borrow and return workflow; return registration can filter by asset status (all / in use / borrowed), and the return dialog lets you pick the resulting device status (in stock / under repair / retired)
+- **Transfer** — Cross-department / cross-campus asset transfers, with QR code signature confirmation and cross-campus message notifications; in-use and stock transfers share one entry that switches by asset status
+- **Maintenance Management** — Send for repair and repair-complete share one entry that switches by asset status; fault descriptions are written into the flow history alongside the repair result
 - **Retirement** — Asset retirement and decommissioning registration
 - **Manual History Entry** — Manually add historical user records (useful when Excel-imported data lacks complete transfer history)
 - **Precise Filtering** — Asset list supports multi-status, campus-linked department tree, and parent departments that include all sub-departments
@@ -357,7 +357,9 @@ Daily server operations: `stop.bat` to stop the service, `restart.bat` to stop t
    │                      │ 取消分配                                  │ 归还
    │                      ▼                                          │
    │                    在库                                         ▼
-   │   直接出库 / 借出 ─────▶ 待签字 ──────▶ 使用中 / 借用中 ──────▶ 在库
+   │   直接出库 / 借出 ─────▶ 待签字 ──────▶ 使用中 / 借用中 ──归还──▶ 在库
+   │                                                          ├──▶ 维修中
+   │                                                          └──▶ 已报废
    │
    ▼ (任意状态)
 ┌────────┐   维修完成   ┌──────┐
@@ -445,6 +447,31 @@ Before importing, the system performs a pre-validation showing detected count, i
 ---
 
 ## Changelog
+
+### v1.6.6
+
+> Released 2026-12-06 ｜ Consolidated asset-detail actions, selectable return status, repair fault descriptions in the timeline, plus adversarial code-review fixes
+
+**New Features**
+- Repair fault descriptions now appear in the flow history: `AssetRecord` gains a `faultDescription` field written by both send-for-repair and return-to-repair; the asset detail timeline shows 故障描述 (fault description) as its own row above the remark, and the repair-record table gains a remark column
+- Send-for-repair and repair-complete are merged into a single action on the asset detail page: it shows 送修 when the asset is not under repair and 维修完成 while it is, instead of two side-by-side buttons
+- New 出库 / 借用 (check-out / borrow) action on the asset detail page for in-stock assets: choose check-out, assign-as-pending-pickup, or borrow in one dialog; check-out and borrow open the signature QR code afterwards and keep the one-person-one-device conflict prompt
+- 调拨 (transfer) and 在库调拨 (stock transfer) are merged into one action: the dialog switches between in-use transfer and stock transfer based on asset status, and resets the target department when the type changes so a stock transfer can no longer submit the current department and be rejected
+- Return registration can now choose the resulting device status: in stock (re-assignable), under repair, or retired. Choosing under repair requires a fault description and creates the repair record automatically; choosing retired marks the asset retired directly
+- Return page supports filtering by asset status: a new 资产状态 (asset status) dropdown in the search bar (all / in use / borrowed), and the 使用中 / 借用中 / 待归还合计 summary cards are clickable to filter, making it easy to review borrowed devices and process their returns
+- Check-out / borrow and transfer now show the selected employee's campus and department ("所属：campus / full department path") right under the picker, and the department dropdown is narrowed to that campus, so a "campus mismatch" error can no longer leave you guessing where the employee belongs; the pre-submit message names both campuses
+- The four asset-detail action cards now sit on one row: a fixed four-column equal-width grid with bottom-aligned buttons, degrading to two columns / one column on narrow screens
+
+**Important Fixes** (found by this round's adversarial code review)
+- Return page's 待归还合计 (total pending return) used the list endpoint's `total`, so switching to the 借用中 filter changed the total from 365 to 4; it now queries a dedicated global count unaffected by status filters or search keywords
+- Check-out / borrow was locked to the asset's own campus: the employee search always carried the asset campus `campusId`, making cross-campus check-out impossible. The backend actually validates "employee campus = chosen department campus", so the picker is now scoped to the chosen department's campus (and unrestricted before a department is chosen)
+- The transfer dialog had a circular dependency: the assignee search was scoped to the target department's campus while the target department is derived from the assignee. The assignee can now be searched across campuses and the department is filled in from the selected person
+- Send-for-repair could skip the signature flow: assets in 待领用 / 待签字确认 could be sent for repair, leaving the signature record dangling forever. Such requests now return 400 asking to finish or cancel the current flow, and `expectedStatus` was added so concurrent writes surface as 409
+- Misleading repair records: records created at send-for-repair time have `endDate` equal to `startDate`, yet the table showed them as completed and printed raw `fixed` / `unfixable`. They now read 待维修 (pending) and 维修中 (under repair), with localized result labels
+- Repair completion picked the repair record non-deterministically: `orderBy` only used `startDate desc`, so same-millisecond rows were ambiguous; `id desc` was added as a tie-breaker
+
+**Migration**
+- New migration `20261203090000_add_record_fault_description` adds the `faultDescription` column to `AssetRecord` and backfills historical send-for-repair records by exact `(assetId, startDate = actionDate)` matching. Rows with mismatched timestamps stay empty rather than being guessed
 
 ### v1.6.5
 

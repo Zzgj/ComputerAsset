@@ -194,56 +194,51 @@
         </div>
       </div>
 
-      <div
-        style="
-          display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-          gap: 12px;
-          margin-top: 14px;
-        "
-      >
+      <div class="action-grid">
         <el-card shadow="never" style="border: 1px solid #eee" body-style="padding: 14px">
-          <div style="font-weight: 700; margin-bottom: 8px">调拨</div>
+          <div style="font-weight: 700; margin-bottom: 8px">出库 / 借用</div>
           <div style="color: #666; font-size: 13px; margin-bottom: 10px">
-            使用中的电脑：在库内换人换部门
-          </div>
-          <el-button type="primary" :disabled="asset.status !== 'in_use'" @click="openTransfer"
-            >调拨</el-button
-          >
-        </el-card>
-
-        <el-card shadow="never" style="border: 1px solid #eee" body-style="padding: 14px">
-          <div style="font-weight: 700; margin-bottom: 8px">在库调拨</div>
-          <div style="color: #666; font-size: 13px; margin-bottom: 10px">
-            在库电脑：跨园区或部门移动库存归属
+            在库电脑：选择「出库（直接领用）」或「借出」，提交后扫码签字确认
           </div>
           <el-button
             type="primary"
-            plain
             :disabled="asset.status !== 'in_stock'"
-            @click="openStockTransfer"
-            >在库调拨</el-button
+            @click="openStockOut"
           >
+            出库 / 借用
+          </el-button>
         </el-card>
 
         <el-card shadow="never" style="border: 1px solid #eee" body-style="padding: 14px">
-          <div style="font-weight: 700; margin-bottom: 8px">送修</div>
+          <div style="font-weight: 700; margin-bottom: 8px">调拨</div>
           <div style="color: #666; font-size: 13px; margin-bottom: 10px">
-            任意状态（非已报废）：填写故障与维修商
+            使用中可换人换部门调拨；在库可跨园区/部门移动库存归属
           </div>
-          <el-button type="primary" :disabled="asset.status === 'retired'" @click="openRepair"
-            >送修</el-button
+          <el-button
+            type="primary"
+            :disabled="asset.status !== 'in_use' && asset.status !== 'in_stock'"
+            @click="openTransfer"
           >
+            调拨
+          </el-button>
         </el-card>
 
         <el-card shadow="never" style="border: 1px solid #eee" body-style="padding: 14px">
-          <div style="font-weight: 700; margin-bottom: 8px">维修完成</div>
+          <div style="font-weight: 700; margin-bottom: 8px">维修</div>
           <div style="color: #666; font-size: 13px; margin-bottom: 10px">
-            仅维修中：选择结果与维修费用
+            {{
+              asset.status === 'in_repair'
+                ? '维修中：登记维修结果与维修费用'
+                : '非报废状态：填写故障描述与维修商'
+            }}
           </div>
-          <el-button type="primary" :disabled="asset.status !== 'in_repair'" @click="openRepairDone"
-            >维修完成</el-button
+          <el-button
+            type="primary"
+            :disabled="asset.status === 'retired'"
+            @click="openRepair"
           >
+            {{ asset.status === 'in_repair' ? '维修完成' : '送修' }}
+          </el-button>
         </el-card>
 
         <el-card shadow="never" style="border: 1px solid #eee" body-style="padding: 14px">
@@ -337,6 +332,10 @@
               <el-tag v-if="r.expectedReturnDate" type="danger" effect="plain" size="small">
                 预计归还：{{ r.expectedReturnDate }}
               </el-tag>
+            </div>
+            <div v-if="r.faultDescription" class="timeline-remark">
+              <span class="timeline-label">故障描述</span>
+              <span class="timeline-value">{{ r.faultDescription }}</span>
             </div>
             <div class="timeline-remark">
               <span class="timeline-label">备注</span>
@@ -489,23 +488,128 @@
         <el-table-column prop="faultDescription" label="故障描述" />
         <el-table-column prop="repairVendor" label="维修商" />
         <el-table-column prop="repairCost" label="维修费用" />
-        <el-table-column prop="repairResult" label="结果" />
+        <el-table-column label="结果">
+          <template #default="{ row }">
+            <el-tag v-if="isRepairPending(row)" type="warning" effect="light" size="small">
+              待维修
+            </el-tag>
+            <el-tag v-else :type="row.repairResult === 'fixed' ? 'success' : 'danger'" effect="light" size="small">
+              {{ row.repairResult === 'fixed' ? '已修复' : '无法修复' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="remark" label="备注" show-overflow-tooltip />
         <el-table-column label="开始/结束">
-          <template #default="{ row }"
-            >{{ toDate(row.startDate) }} - {{ toDate(row.endDate) }}</template
-          >
+          <template #default="{ row }">
+            <span v-if="isRepairPending(row)">
+              {{ toDate(row.startDate) }}
+              <span style="color: #e6a23c; margin-left: 6px">维修中</span>
+            </span>
+            <span v-else>{{ toDate(row.startDate) }} - {{ toDate(row.endDate) }}</span>
+          </template>
         </el-table-column>
       </el-table>
     </el-card>
 
-    <!-- 调拨 -->
+    <!-- 出库 / 借用（二选一） -->
+    <el-dialog
+      v-model="stockOutDialogVisible"
+      title="出库 / 借用"
+      width="680px"
+      :close-on-click-modal="false"
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="出库为正式领用；借用需填写预计归还日期。提交后均需扫码签字确认。"
+        style="margin-bottom: 12px"
+      />
+      <el-form :model="stockOutForm" label-width="110px">
+        <el-form-item label="办理类型" required>
+          <el-radio-group v-model="stockOutForm.mode">
+            <el-radio-button value="check_out">出库（直接领用）</el-radio-button>
+            <el-radio-button value="assign">分配（待领用）</el-radio-button>
+            <el-radio-button value="lend">借用</el-radio-button>
+          </el-radio-group>
+          <div class="mode-hint">{{ stockOutModeHint }}</div>
+        </el-form-item>
+        <el-form-item label="使用人" required>
+          <EmployeePicker
+            v-model:employee-id="stockOutForm.employeeId"
+            v-model:user-name="stockOutForm.userName"
+            :campus-id="stockOutCampusId"
+            :departments="departments"
+            :campuses="campuses"
+            placeholder="搜索使用人姓名或工号"
+            @select="onStockOutEmployeeSelect"
+          />
+          <div v-if="stockOutEmployeeInfo" class="picker-info">
+            所属：{{ stockOutEmployeeInfo }}
+          </div>
+        </el-form-item>
+        <el-form-item label="部门" required>
+          <DepartmentCascader
+            v-model="stockOutForm.departmentId"
+            :departments="stockOutDeptOptions"
+            :campuses="stockOutCampusOptions"
+          />
+          <div class="mode-hint">{{ stockOutDeptHint }}</div>
+        </el-form-item>
+        <el-form-item v-if="stockOutCampusConflict" label=" ">
+          <el-alert type="warning" :closable="false" show-icon>
+            <template #title>
+              使用人「{{ stockOutForm.userName }}」属于
+              <b>{{ stockOutEmployeeCampusName }}</b>，但所选部门属于
+              <b>{{ stockOutDeptCampusName }}</b>，提交会被拒绝。请把「部门」改成
+              {{ stockOutEmployeeCampusName }} 下的部门，或重新选择使用人。
+            </template>
+          </el-alert>
+        </el-form-item>
+        <el-form-item v-if="stockOutForm.mode === 'lend'" label="预计归还" required>
+          <el-date-picker
+            v-model="stockOutForm.expectedReturnDate"
+            type="date"
+            placeholder="选择日期"
+            value-format="YYYY-MM-DD"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input type="textarea" v-model="stockOutForm.remark" :rows="3" placeholder="可选" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="stockOutDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="submittingStockOut" @click="submitStockOut">
+          {{
+            stockOutForm.mode === 'lend'
+              ? '提交借出'
+              : stockOutForm.mode === 'assign'
+                ? '提交分配'
+                : '提交出库'
+          }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 调拨（使用中调拨 / 在库调拨 二选一） -->
     <el-dialog
       v-model="transferDialogVisible"
-      title="调拨"
+      :title="transferForm.mode === 'stock_transfer' ? '在库调拨' : '调拨'"
       width="620px"
       :close-on-click-modal="false"
     >
       <el-alert
+        v-if="transferForm.mode === 'stock_transfer'"
+        type="info"
+        :closable="false"
+        show-icon
+        title="仅移动在库电脑的园区/部门归属，不产生领用签字。"
+        style="margin-bottom: 12px"
+      />
+      <el-alert
+        v-else
         type="error"
         :closable="false"
         show-icon
@@ -513,22 +617,46 @@
         style="margin-bottom: 12px"
       />
       <el-form :model="transferForm" label-width="100px">
-        <el-form-item label="领用人">
+        <el-form-item label="调拨类型">
+          <el-radio-group v-model="transferForm.mode" @change="onTransferModeChange">
+            <el-radio-button value="transfer" :disabled="asset?.status !== 'in_use'">
+              使用中调拨
+            </el-radio-button>
+            <el-radio-button value="stock_transfer" :disabled="asset?.status !== 'in_stock'">
+              在库调拨
+            </el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="transferForm.mode === 'transfer'" label="领用人">
           <EmployeePicker
             v-model:employee-id="transferForm.employeeId"
             v-model:user-name="transferForm.userName"
-            :campus-id="transferCampusId"
+            :campus-id="null"
             :departments="departments"
             :campuses="campuses"
-            placeholder="搜索新使用人姓名或工号"
+            placeholder="搜索新使用人姓名或工号（可跨园区）"
+            @select="onTransferEmployeeSelect"
           />
+          <div v-if="transferEmployeeInfo" class="picker-info">
+            所属：{{ transferEmployeeInfo }}
+          </div>
         </el-form-item>
         <el-form-item label="目标部门">
           <DepartmentCascader
             v-model="transferForm.departmentId"
-            :departments="departments"
-            :campuses="campuses"
+            :departments="transferDeptOptions"
+            :campuses="transferCampusOptions"
           />
+        </el-form-item>
+        <el-form-item v-if="transferCampusConflict" label=" ">
+          <el-alert type="warning" :closable="false" show-icon>
+            <template #title>
+              领用人「{{ transferForm.userName }}」属于
+              <b>{{ transferEmployeeCampusName }}</b>，但目标部门属于
+              <b>{{ transferDeptCampusName }}</b>，提交会被拒绝。请把「目标部门」改成
+              {{ transferEmployeeCampusName }} 下的部门，或重新选择领用人。
+            </template>
+          </el-alert>
         </el-form-item>
         <el-form-item label="备注">
           <el-input type="textarea" v-model="transferForm.remark" :rows="4" placeholder="可选" />
@@ -536,59 +664,20 @@
       </el-form>
       <template #footer>
         <el-button @click="transferDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submittingTransfer" @click="submitTransfer"
-          >提交调拨</el-button
-        >
+        <el-button type="primary" :loading="submittingTransfer" @click="submitTransfer">
+          {{ transferForm.mode === 'stock_transfer' ? '提交在库调拨' : '提交调拨' }}
+        </el-button>
       </template>
     </el-dialog>
 
-    <!-- 在库调拨 -->
-    <el-dialog
-      v-model="stockTransferDialogVisible"
-      title="在库调拨"
-      width="620px"
-      :close-on-click-modal="false"
-    >
-      <el-alert
-        type="info"
-        :closable="false"
-        show-icon
-        title="仅移动在库电脑的园区/部门归属，不产生领用签字。"
-        style="margin-bottom: 12px"
-      />
-      <el-form :model="stockTransferForm" label-width="100px">
-        <el-form-item label="目标部门">
-          <DepartmentCascader
-            v-model="stockTransferForm.departmentId"
-            :departments="departments"
-            :campuses="campuses"
-          />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input
-            type="textarea"
-            v-model="stockTransferForm.remark"
-            :rows="4"
-            placeholder="可选：调拨原因、交接说明等"
-          />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="stockTransferDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submittingStockTransfer" @click="submitStockTransfer"
-          >提交在库调拨</el-button
-        >
-      </template>
-    </el-dialog>
-
-    <!-- 送修 -->
+    <!-- 维修（送修 / 维修完成 合并，按资产状态切换） -->
     <el-dialog
       v-model="repairDialogVisible"
-      title="送修"
+      :title="asset?.status === 'in_repair' ? '维修完成' : '送修'"
       width="680px"
       :close-on-click-modal="false"
     >
-      <el-form :model="repairForm" label-width="110px">
+      <el-form v-if="asset?.status !== 'in_repair'" :model="repairForm" label-width="110px">
         <el-form-item label="故障描述" required>
           <el-input
             type="textarea"
@@ -604,22 +693,7 @@
           <el-input type="textarea" v-model="repairForm.remark" :rows="3" placeholder="可选" />
         </el-form-item>
       </el-form>
-      <template #footer>
-        <el-button @click="repairDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submittingRepair" @click="submitRepair"
-          >提交送修</el-button
-        >
-      </template>
-    </el-dialog>
-
-    <!-- 维修完成 -->
-    <el-dialog
-      v-model="repairDoneDialogVisible"
-      title="维修完成"
-      width="680px"
-      :close-on-click-modal="false"
-    >
-      <el-form :model="repairDoneForm" label-width="110px">
+      <el-form v-else :model="repairDoneForm" label-width="110px">
         <el-form-item label="维修结果" required>
           <el-radio-group v-model="repairDoneForm.repairResult">
             <el-radio-button value="fixed">已修复</el-radio-button>
@@ -639,12 +713,26 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="repairDoneDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submittingRepairDone" @click="submitRepairDone"
-          >提交维修完成</el-button
+        <el-button @click="repairDialogVisible = false">取消</el-button>
+        <el-button
+          v-if="asset?.status !== 'in_repair'"
+          type="primary"
+          :loading="submittingRepair"
+          @click="submitRepair"
         >
+          提交送修
+        </el-button>
+        <el-button
+          v-else
+          type="primary"
+          :loading="submittingRepairDone"
+          @click="submitRepairDone"
+        >
+          提交维修完成
+        </el-button>
       </template>
     </el-dialog>
+
 
     <!-- 报废 -->
     <el-dialog
@@ -727,26 +815,26 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="transferQrDialogVisible" title="调拨签字确认" width="400px" align-center>
+    <el-dialog v-model="signQrDialogVisible" :title="signQrTitle" width="400px" align-center>
       <div class="qr-dialog-body">
-        <p class="qr-hint">请让接收人使用手机扫描二维码，核对调拨信息后手写签名确认</p>
+        <p class="qr-hint">{{ signQrHint }}</p>
         <div v-if="hasExternalUrl" class="qr-mode-toggle">
-          <el-radio-group v-model="transferLinkMode" @change="onTransferLinkModeChange" size="small">
+          <el-radio-group v-model="signQrLinkMode" @change="onSignLinkModeChange" size="small">
             <el-radio-button value="internal">内网</el-radio-button>
             <el-radio-button value="external">外网</el-radio-button>
           </el-radio-group>
         </div>
-        <img v-if="transferQrDataUrl" :src="transferQrDataUrl" alt="签名二维码" class="qr-image" />
+        <img v-if="signQrDataUrl" :src="signQrDataUrl" alt="签名二维码" class="qr-image" />
         <div class="qr-link">
-          <el-input :model-value="transferQrSignUrl" readonly size="small">
+          <el-input :model-value="signQrSignUrl" readonly size="small">
             <template #append>
-              <el-button @click="copyTransferQrLink">复制链接</el-button>
+              <el-button @click="copySignQrLink">复制链接</el-button>
             </template>
           </el-input>
         </div>
       </div>
       <template #footer>
-        <el-button @click="transferQrDialogVisible = false">关闭</el-button>
+        <el-button @click="signQrDialogVisible = false">关闭</el-button>
       </template>
     </el-dialog>
   </div>
@@ -802,14 +890,32 @@ const manualRecordCount = computed(
 )
 const changeLogs = ref<any[]>([])
 
-const transferQrDialogVisible = ref(false)
-const transferQrDataUrl = ref('')
-const transferQrSignUrl = ref('')
-const transferLinkMode = ref<'internal' | 'external'>('internal')
+const signQrDialogVisible = ref(false)
+const signQrDataUrl = ref('')
+const signQrSignUrl = ref('')
+const signQrLinkMode = ref<'internal' | 'external'>('internal')
 const hasExternalUrl = ref(false)
 
-// 存储调拨二维码生成参数，切换内外网时重新生成
-const transferQrParams = ref<{ recordId: number; userName: string; departmentId: number | null; remark: string } | null>(null)
+/** 签字二维码类型：调拨 / 出库 / 借用，决定弹窗文案与签字页展示 */
+type SignQrKind = 'transfer' | 'check_out' | 'lend'
+
+// 存储签字二维码生成参数，切换内外网时重新生成
+const signQrParams = ref<{
+  recordId: number
+  userName: string
+  departmentId: number | null
+  remark: string
+  kind: SignQrKind
+} | null>(null)
+
+const signQrTitle = computed(() =>
+  signQrParams.value?.kind === 'transfer' ? '调拨签字确认' : '领用/借用签字确认',
+)
+const signQrHint = computed(() =>
+  signQrParams.value?.kind === 'transfer'
+    ? '请让接收人使用手机扫描二维码，核对调拨信息后手写签名确认'
+    : '请让使用人使用手机扫描二维码，核对信息后手写签名确认',
+)
 
 function toDate(d: any) {
   if (!d) return '暂无'
@@ -929,30 +1035,31 @@ function resolveRecordIdFromOpResult(result: any): number | undefined {
   return typeof id === 'number' && Number.isFinite(id) ? id : undefined
 }
 
-async function copyTransferQrLink() {
-  await copyTextToClipboardWithToast(transferQrSignUrl.value, '链接已复制')
+async function copySignQrLink() {
+  await copyTextToClipboardWithToast(signQrSignUrl.value, '链接已复制')
 }
 
-async function showTransferSignQr(
+async function showSignQr(
   recordId: number | undefined,
   userName: string,
   departmentId: number | null,
   remark: string,
+  kind: SignQrKind = 'transfer',
 ) {
   if (!recordId) {
     ElMessage.warning('未获取到签名记录编号，请刷新后从上方复制签名链接')
     return
   }
-  transferQrParams.value = { recordId, userName, departmentId, remark }
-  transferLinkMode.value = 'internal'
-  await regenerateTransferQr()
+  signQrParams.value = { recordId, userName, departmentId, remark, kind }
+  signQrLinkMode.value = 'internal'
+  await regenerateSignQr()
 }
 
-async function regenerateTransferQr() {
-  if (!transferQrParams.value) return
-  const { recordId, userName, departmentId, remark } = transferQrParams.value
+async function regenerateSignQr() {
+  if (!signQrParams.value) return
+  const { recordId, userName, departmentId, remark, kind } = signQrParams.value
   const deptLabel = formatDepartmentDisplayLabel(departmentId, departments.value, campuses.value)
-  const baseUrl = getBaseUrlForMode(transferLinkMode.value)
+  const baseUrl = getBaseUrlForMode(signQrLinkMode.value)
   const signToken = await fetchSignToken(recordId)
   const params = new URLSearchParams({
     recordId: String(recordId),
@@ -961,23 +1068,23 @@ async function regenerateTransferQr() {
     department: deptLabel,
     time: new Date().toLocaleString(),
     remark,
-    kind: 'transfer',
+    ...(kind === 'transfer' ? { kind: 'transfer' } : {}),
     ...(signToken ? { token: signToken } : {}),
   })
   const signUrl = `${baseUrl}/sign?${params.toString()}`
-  transferQrSignUrl.value = signUrl
+  signQrSignUrl.value = signUrl
   try {
-    transferQrDataUrl.value = await QRCode.toDataURL(signUrl, { width: 280, margin: 2 })
+    signQrDataUrl.value = await QRCode.toDataURL(signUrl, { width: 280, margin: 2 })
     await nextTick()
-    transferQrDialogVisible.value = true
+    signQrDialogVisible.value = true
   } catch {
     ElMessage.warning('二维码生成失败，请使用复制链接')
-    transferQrDialogVisible.value = true
+    signQrDialogVisible.value = true
   }
 }
 
-async function onTransferLinkModeChange() {
-  await regenerateTransferQr()
+async function onSignLinkModeChange() {
+  await regenerateSignQr()
 }
 
 const latestExpectedReturn = computed(() => {
@@ -1014,6 +1121,7 @@ const timelineItems = computed(() => {
       ? new Date(r.expectedReturnDate).toLocaleDateString()
       : '',
     proofImage: r.proofImage ?? '',
+    faultDescription: r.faultDescription ?? '',
   }))
   const edits = (changeLogs.value ?? []).map((l: any) => {
     const before = l?.detail?.before ?? {}
@@ -1098,13 +1206,12 @@ async function reload() {
 
 // ---- 对话框与表单状态 ----
 const transferDialogVisible = ref(false)
-const stockTransferDialogVisible = ref(false)
+const stockOutDialogVisible = ref(false)
 const repairDialogVisible = ref(false)
-const repairDoneDialogVisible = ref(false)
 const retireDialogVisible = ref(false)
 
 const submittingTransfer = ref(false)
-const submittingStockTransfer = ref(false)
+const submittingStockOut = ref(false)
 const submittingRepair = ref(false)
 const submittingRepairDone = ref(false)
 const submittingRetire = ref(false)
@@ -1155,22 +1262,131 @@ async function submitTransferUndo(recordId: number) {
 }
 
 const transferForm = reactive<any>({
+  /** transfer=使用中调拨（需扫码签字）；stock_transfer=在库调拨 */
+  mode: 'transfer' as 'transfer' | 'stock_transfer',
   employeeId: null as number | null,
   userName: '',
   departmentId: null as number | null,
   remark: '',
 })
 
-const transferCampusId = computed<number | null>(() => {
-  const did = transferForm.departmentId
-  if (!did) return asset.value?.department?.campus?.id ?? asset.value?.department?.campusId ?? null
-  const dept = departments.value.find((d: any) => d.id === did)
-  return dept?.campusId ?? null
+const stockOutForm = reactive<any>({
+  /** check_out=出库（直接领用）；assign=分配待领用；lend=借用 */
+  mode: 'check_out' as 'check_out' | 'assign' | 'lend',
+  employeeId: null as number | null,
+  userName: '',
+  departmentId: null as number | null,
+  expectedReturnDate: '' as string,
+  remark: '',
 })
 
-const stockTransferForm = reactive<any>({
-  departmentId: null as number | null,
-  remark: '',
+/** 出库/借用：所选使用人的园区与部门（用于展示与园区一致性预校验） */
+const stockOutEmployee = ref<{ campusId: number | null; departmentId: number | null } | null>(null)
+/** 调拨：所选领用人的园区与部门 */
+const transferEmployee = ref<{ campusId: number | null; departmentId: number | null } | null>(null)
+
+function campusName(campusId: number | null | undefined): string {
+  if (campusId == null) return '—'
+  return campuses.value.find((c: any) => c.id === campusId)?.name ?? `园区#${campusId}`
+}
+
+function deptCampusIdOf(departmentId: number | null | undefined): number | null {
+  if (departmentId == null) return null
+  return departments.value.find((d: any) => d.id === departmentId)?.campusId ?? null
+}
+
+/** 部门全路径，用于提示「使用人到底在哪个部门」 */
+function deptDisplayPath(departmentId: number | null | undefined): string {
+  if (departmentId == null) return ''
+  return formatDepartmentDisplayLabel(departmentId, departments.value, campuses.value)
+}
+
+const stockOutEmployeeInfo = computed(() => {
+  const e = stockOutEmployee.value
+  if (!e) return ''
+  const dept = e.departmentId ? deptDisplayPath(e.departmentId) : '未设置部门'
+  return `${campusName(e.campusId)} / ${dept}`
+})
+
+const stockOutDeptCampusName = computed(() => campusName(deptCampusIdOf(stockOutForm.departmentId)))
+
+const stockOutCampusConflict = computed(() => {
+  const e = stockOutEmployee.value
+  const deptCampus = deptCampusIdOf(stockOutForm.departmentId)
+  if (!e || e.campusId == null || deptCampus == null) return false
+  return e.campusId !== deptCampus
+})
+
+const stockOutEmployeeCampusName = computed(() => campusName(stockOutEmployee.value?.campusId))
+
+const transferEmployeeInfo = computed(() => {
+  const e = transferEmployee.value
+  if (!e) return ''
+  const dept = e.departmentId ? deptDisplayPath(e.departmentId) : '未设置部门'
+  return `${campusName(e.campusId)} / ${dept}`
+})
+
+const transferDeptCampusName = computed(() => campusName(deptCampusIdOf(transferForm.departmentId)))
+
+const transferCampusConflict = computed(() => {
+  const e = transferEmployee.value
+  const deptCampus = deptCampusIdOf(transferForm.departmentId)
+  if (!e || e.campusId == null || deptCampus == null) return false
+  return e.campusId !== deptCampus
+})
+
+const transferEmployeeCampusName = computed(() => campusName(transferEmployee.value?.campusId))
+
+/**
+ * 部门下拉按「使用人所属园区」收窄：从源头上避免选到其他园区的部门，
+ * 也就不会再触发「员工所属园区与目标部门园区不一致」。
+ * 未选使用人时仍显示全部园区（保持原有可用性）。
+ */
+function scopeDepts(campusId: number | null) {
+  if (campusId == null) return departments.value
+  return departments.value.filter((d: any) => d.campusId === campusId)
+}
+
+function scopeCampuses(campusId: number | null) {
+  if (campusId == null) return campuses.value
+  return campuses.value.filter((c: any) => c.id === campusId)
+}
+
+const stockOutDeptOptions = computed(() => scopeDepts(stockOutEmployee.value?.campusId ?? null))
+const stockOutCampusOptions = computed(() => scopeCampuses(stockOutEmployee.value?.campusId ?? null))
+
+const stockOutDeptHint = computed(() => {
+  const cid = stockOutEmployee.value?.campusId ?? null
+  if (cid != null) {
+    return `已按使用人所属园区「${campusName(cid)}」过滤，只能选择该园区下的部门。`
+  }
+  return '可选择任意园区的使用人；选定使用人后，部门会自动过滤到其所属园区。'
+})
+
+const transferDeptOptions = computed(() => scopeDepts(transferEmployee.value?.campusId ?? null))
+const transferCampusOptions = computed(() =>
+  scopeCampuses(transferEmployee.value?.campusId ?? null),
+)
+
+const stockOutModeHint = computed(() => {
+  if (stockOutForm.mode === 'assign')
+    return '设备先进入「待领用」，需在出库/借用页确认领用并扫码签字后才变为使用中。'
+  if (stockOutForm.mode === 'lend') return '临时借出，需填写预计归还日期，签字确认后转为借用中。'
+  return '正式领用，签字确认后转为使用中。'
+})
+
+/**
+ * 员工搜索的园区范围。
+ * 注意：这里刻意不回落「资产所在园区」——后端校验的是「员工园区 == 所选部门园区」，
+ * 与资产所在园区无关，跨园区领用是合法业务。若在此锁定资产园区，
+ * 会把跨园区领用静默堵死（只能搜到资产所在园区的员工）。
+ * 未选部门时不限园区；选了部门后限定为该部门园区，保证与后端校验一致。
+ */
+const stockOutCampusId = computed<number | null>(() => {
+  const did = stockOutForm.departmentId
+  if (!did) return null
+  const dept = departments.value.find((d: any) => d.id === did)
+  return dept?.campusId ?? null
 })
 
 const repairForm = reactive<any>({
@@ -1201,32 +1417,104 @@ const editCoreForm = reactive<any>({
   remark: '',
 })
 
+/**
+ * 送修 / 归还转维修时创建的维修记录：endDate 与 startDate 相同（非空列约束），
+ * 表示「维修尚未完成」。完成时会由 /repair-done 写入真实 endDate。
+ */
+function isRepairPending(row: any): boolean {
+  if (!row?.startDate || !row?.endDate) return false
+  const s = new Date(row.startDate).getTime()
+  const e = new Date(row.endDate).getTime()
+  if (Number.isNaN(s) || Number.isNaN(e)) return false
+  return s === e
+}
+
+function defaultReturnDate(days = 7) {
+  const d = new Date()
+  d.setDate(d.getDate() + days)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function openStockOut() {
+  stockOutForm.mode = 'check_out'
+  stockOutForm.employeeId = null
+  stockOutForm.userName = ''
+  stockOutForm.departmentId = null
+  stockOutForm.expectedReturnDate = defaultReturnDate()
+  stockOutForm.remark = ''
+  stockOutEmployee.value = null
+  stockOutDialogVisible.value = true
+}
+
+/** 选中使用人后记录其园区/部门，并自动带出其部门（园区一致时） */
+function onStockOutEmployeeSelect(emp: any | null) {
+  if (!emp) {
+    stockOutEmployee.value = null
+    return
+  }
+  stockOutEmployee.value = { campusId: emp.campusId ?? null, departmentId: emp.department?.id ?? null }
+  // 自动填充使用人所在部门；若之前选过其他园区的部门，这里会被覆盖，避免残留非法值
+  if (emp.department?.id) {
+    stockOutForm.departmentId = emp.department.id
+  } else if (deptCampusIdOf(stockOutForm.departmentId) !== (emp.campusId ?? null)) {
+    stockOutForm.departmentId = null
+  }
+}
+
 function openTransfer() {
+  // 在库资产默认走「在库调拨」，使用中资产默认走「使用中调拨」
+  const isStock = asset.value?.status === 'in_stock'
+  transferForm.mode = isStock ? 'stock_transfer' : 'transfer'
   transferForm.employeeId = asset.value?.currentEmployeeId ?? null
   transferForm.userName = asset.value?.currentUserName ?? ''
-  transferForm.departmentId = asset.value?.department?.id ?? null
+  // 在库调拨必须换部门，预填当前部门会被后端判为「目标部门与当前部门一致」；
+  // 使用中调拨保留原部门作为起点（换人可不换部门）。
+  transferForm.departmentId = isStock ? null : (asset.value?.department?.id ?? null)
   transferForm.remark = ''
+  transferEmployee.value = asset.value?.currentEmployeeId
+    ? {
+        campusId:
+          asset.value?.currentEmployee?.campusId ?? asset.value?.department?.campus?.id ?? null,
+        departmentId: asset.value?.department?.id ?? null,
+      }
+    : null
   transferDialogVisible.value = true
 }
 
-function openStockTransfer() {
-  stockTransferForm.departmentId = asset.value?.department?.id ?? null
-  stockTransferForm.remark = ''
-  stockTransferDialogVisible.value = true
+/** 选中领用人后记录其园区/部门，并在园区一致时自动带出其部门 */
+function onTransferEmployeeSelect(emp: any | null) {
+  if (!emp) {
+    transferEmployee.value = null
+    return
+  }
+  transferEmployee.value = { campusId: emp.campusId ?? null, departmentId: emp.department?.id ?? null }
+  if (emp.department?.id) {
+    transferForm.departmentId = emp.department.id
+  } else if (deptCampusIdOf(transferForm.departmentId) !== (emp.campusId ?? null)) {
+    transferForm.departmentId = null
+  }
+}
+
+/** 切换调拨类型时重置部门，避免把上一种模式的部门带进另一种模式 */
+function onTransferModeChange() {
+  transferForm.departmentId =
+    transferForm.mode === 'stock_transfer' ? null : (asset.value?.department?.id ?? null)
 }
 
 function openRepair() {
-  repairForm.faultDescription = ''
-  repairForm.repairVendor = ''
-  repairForm.remark = ''
+  if (asset.value?.status === 'in_repair') {
+    repairDoneForm.repairResult = 'fixed'
+    repairDoneForm.repairCost = 0
+    repairDoneForm.remark = ''
+  } else {
+    repairForm.faultDescription = ''
+    repairForm.repairVendor = ''
+    repairForm.remark = ''
+  }
   repairDialogVisible.value = true
-}
-
-function openRepairDone() {
-  repairDoneForm.repairResult = 'fixed'
-  repairDoneForm.repairCost = 0
-  repairDoneForm.remark = ''
-  repairDoneDialogVisible.value = true
 }
 
 function openRetire() {
@@ -1315,10 +1603,132 @@ async function submitEditCore() {
   }
 }
 
+async function submitStockOut() {
+  if (!asset.value) return
+  const userName = String(stockOutForm.userName ?? '').trim()
+  if (!userName) return ElMessage.error('请填写使用人')
+  if (!stockOutForm.departmentId) return ElMessage.error('请选择部门')
+  if (stockOutCampusConflict.value) {
+    return ElMessage.error(
+      `使用人「${userName}」属于${stockOutEmployeeCampusName.value}，与所选部门所属的` +
+        `${stockOutDeptCampusName.value}不一致，请改选${stockOutEmployeeCampusName.value}下的部门`,
+    )
+  }
+  if (stockOutForm.mode === 'lend' && !stockOutForm.expectedReturnDate)
+    return ElMessage.error('请选择预计归还日期')
+
+  const isLend = stockOutForm.mode === 'lend'
+  const isAssign = stockOutForm.mode === 'assign'
+  const endpoint = isLend
+    ? '/api/operations/lend'
+    : isAssign
+      ? '/api/operations/assign'
+      : '/api/operations/check-out'
+  const payload: any = {
+    requestId: uuid(),
+    assetId,
+    userName,
+    employeeId: stockOutForm.employeeId ?? undefined,
+    departmentId: stockOutForm.departmentId,
+    remark: stockOutForm.remark || undefined,
+  }
+  if (isLend) {
+    payload.expectedReturnDate = new Date(`${stockOutForm.expectedReturnDate}T00:00:00`).toISOString()
+  }
+  const deptLabel = formatDepartmentDisplayLabel(
+    stockOutForm.departmentId,
+    departments.value,
+    campuses.value,
+  )
+
+  submittingStockOut.value = true
+  try {
+    let result: any
+    try {
+      result = await apiRequest<any>(endpoint, { method: 'POST', body: payload })
+    } catch (e: any) {
+      if (!isAssign && e?.status === 409 && e?.code === 'ONE_PERSON_ONE_DEVICE_CONFLICT') {
+        const conflicts = e?.details?.conflicts ?? []
+        const preview = Array.isArray(conflicts)
+          ? conflicts
+              .slice(0, 5)
+              .map((x: any) => x.assetCode)
+              .filter(Boolean)
+              .join('、')
+          : ''
+        await ElMessageBox.confirm(
+          `检测到「${userName}」已持有电脑（${preview || '已有资产'}）。是否继续？`,
+          '一人一机冲突警告',
+          { type: 'warning', confirmButtonText: '继续', cancelButtonText: '取消' },
+        )
+        payload.requestId = uuid()
+        payload.ignoreConflict = true
+        result = await apiRequest<any>(endpoint, { method: 'POST', body: payload })
+      } else {
+        throw e
+      }
+    }
+
+    stockOutDialogVisible.value = false
+    if (isAssign) {
+      ElMessage.success('分配成功，设备已进入待领用')
+      await reload()
+      return
+    }
+    ElMessage.success(
+      isLend ? '借出成功，请让借用人扫码签名确认' : '出库成功，请让领用人扫码签名确认',
+    )
+    await showSignQr(
+      resolveRecordIdFromOpResult(result),
+      userName,
+      stockOutForm.departmentId,
+      stockOutForm.remark || '',
+      isLend ? 'lend' : 'check_out',
+    )
+    await reload()
+  } catch (e: any) {
+    if (e?.message) ElMessage.error(e.message)
+  } finally {
+    submittingStockOut.value = false
+  }
+}
+
 async function submitTransfer() {
   if (!asset.value) return
-  if (!transferForm.userName?.trim()) return ElMessage.error('请填写领用人')
   if (!transferForm.departmentId) return ElMessage.error('请选择目标部门')
+
+  if (transferForm.mode === 'stock_transfer') {
+    if (transferForm.departmentId === asset.value.departmentId)
+      return ElMessage.warning('目标部门与当前部门一致')
+    submittingTransfer.value = true
+    try {
+      await apiRequest<any>('/api/operations/stock-transfer', {
+        method: 'POST',
+        body: {
+          requestId: uuid(),
+          assetId,
+          departmentId: transferForm.departmentId,
+          remark: transferForm.remark || undefined,
+        },
+      })
+      ElMessage.success('在库调拨成功')
+      transferDialogVisible.value = false
+      await reload()
+    } catch (e: any) {
+      ElMessage.error(e?.message ?? '在库调拨失败')
+    } finally {
+      submittingTransfer.value = false
+    }
+    return
+  }
+
+  if (!transferForm.userName?.trim()) return ElMessage.error('请填写领用人')
+  if (transferCampusConflict.value) {
+    return ElMessage.error(
+      `领用人「${transferForm.userName}」属于${transferEmployeeCampusName.value}，与目标部门所属的` +
+        `${transferDeptCampusName.value}不一致，请改选${transferEmployeeCampusName.value}下的部门`,
+    )
+  }
 
   submittingTransfer.value = true
   try {
@@ -1335,12 +1745,12 @@ async function submitTransfer() {
     })
     ElMessage.success('调拨已提交，请让接收人扫码签名确认')
     transferDialogVisible.value = false
-    const rid = resolveRecordIdFromOpResult(result)
-    await showTransferSignQr(
-      rid,
+    await showSignQr(
+      resolveRecordIdFromOpResult(result),
       transferForm.userName.trim(),
       transferForm.departmentId,
       transferForm.remark || '',
+      'transfer',
     )
     await reload()
   } catch (e: any) {
@@ -1350,35 +1760,10 @@ async function submitTransfer() {
   }
 }
 
-async function submitStockTransfer() {
-  if (!asset.value) return
-  if (!stockTransferForm.departmentId) return ElMessage.error('请选择目标部门')
-  if (stockTransferForm.departmentId === asset.value.departmentId)
-    return ElMessage.warning('目标部门与当前部门一致')
-
-  submittingStockTransfer.value = true
-  try {
-    await apiRequest<any>('/api/operations/stock-transfer', {
-      method: 'POST',
-      body: {
-        requestId: uuid(),
-        assetId,
-        departmentId: stockTransferForm.departmentId,
-        remark: stockTransferForm.remark || undefined,
-      },
-    })
-    ElMessage.success('在库调拨成功')
-    stockTransferDialogVisible.value = false
-    await reload()
-  } catch (e: any) {
-    ElMessage.error(e?.message ?? '在库调拨失败')
-  } finally {
-    submittingStockTransfer.value = false
-  }
-}
-
 async function submitRepair() {
   if (!asset.value) return
+  if (asset.value.status === 'in_repair') return submitRepairDone()
+  if (asset.value.status === 'retired') return ElMessage.error('已报废资产不能送修')
   if (!repairForm.faultDescription?.trim()) return ElMessage.error('请填写故障描述')
   if (!repairForm.repairVendor?.trim()) return ElMessage.error('请填写维修商')
 
@@ -1419,7 +1804,7 @@ async function submitRepairDone() {
       },
     })
     ElMessage.success('维修完成成功')
-    repairDoneDialogVisible.value = false
+    repairDialogVisible.value = false
     await reload()
   } catch (e: any) {
     ElMessage.error(e?.message ?? '维修完成失败')
@@ -1626,6 +2011,54 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.action-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+/* 窄屏降级为两列 / 一列，避免卡片被压得过窄 */
+@media (max-width: 1200px) {
+  .action-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .action-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.action-grid :deep(.el-card) {
+  height: 100%;
+}
+
+.action-grid :deep(.el-card__body) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.action-grid :deep(.el-card__body > .el-button) {
+  margin-top: auto;
+}
+
+.mode-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
+}
+
+.picker-info {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-color-primary);
 }
 
 .timeline-title {

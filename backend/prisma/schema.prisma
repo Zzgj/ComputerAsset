@@ -250,6 +250,8 @@ model AssetRecord {
   expectedReturnDate   DateTime?
   proofImage            String?
   remark                String?
+  /// 送修记录的故障描述（repair 动作写入，其余动作为空）
+  faultDescription      String?
 
   operatorId            Int
   operator              User                @relation(fields: [operatorId], references: [id], name: "RecordOperator")

@@ -28,6 +28,8 @@ type FlowMutateResult = {
     expectedReturnDate?: Date | null
     proofImage?: string | null
     remark?: string | null
+    /** 送修/归还转维修时的故障描述 */
+    faultDescription?: string | null
   }
   logDetail?: Prisma.InputJsonValue
 }
@@ -48,7 +50,7 @@ export type RunFlowOperationOptions = {
   mutate: (
     asset: AssetWithCampus,
     tx: Tx,
-    ctx: { access: AccessAuth; body: any },
+    ctx: { access: AccessAuth; body: any; now: Date },
   ) => Promise<FlowMutateResult>
   /** 前置业务校验，比如「一人一机」冲突。事务外执行。 */
   preflight?: () => Promise<void>
@@ -132,7 +134,7 @@ export async function runFlowOperation(
     if (!asset) badNotFound('Asset not found')
     assertCampusAccess(access, asset.department.campusId)
 
-    const mutated = await opts.mutate(asset, tx, { access, body })
+    const mutated = await opts.mutate(asset, tx, { access, body, now })
 
     await updateAssetWithVersion(tx, asset, mutated.updateData, mutated.expectedStatus)
 
