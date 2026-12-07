@@ -167,6 +167,8 @@ if %errorlevel% neq 0 (
     pause
     exit /b 1
 )
+copy "%ROOT_DIR%\deploy\fix-tool\fix-database.bat" "%DEPLOY_DIR%\" >nul 2>&1
+copy "%ROOT_DIR%\deploy\fix-tool\README.txt" "%DEPLOY_DIR%\fix-database-README.txt" >nul 2>&1
 copy "%ROOT_DIR%\deploy\README.txt" "%DEPLOY_DIR%\" >nul
 if %errorlevel% neq 0 (
     echo     [失败] 缺少 deploy\README.txt

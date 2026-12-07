@@ -24,6 +24,7 @@ Frontend pages live in `frontend/src/pages`, shared controls in `components`, st
 - Asset flows must preserve `requestId` idempotency, Prisma transactions, `Asset.version` optimistic locking, `AssetRecord` creation, and `OperationLog` auditing. Reuse `runFlowOperation` or `updateAssetWithVersion` rather than directly updating an asset.
 - Frontend API calls must use `apiRequest`; it injects JWT authentication and handles disabled or replaced sessions. Avoid direct `fetch` except established download/upload cases.
 - Schema changes require a checked-in Prisma migration and an explicit historical-data strategy. Startup seeding in `backend/src/bootstrap/seed.ts` also performs guarded, idempotent data repairs.
+- `prisma migrate deploy` only compares the `_prisma_migrations` ledger. If the ledger says a migration was applied but the real SQLite file is missing that column, it prints `No pending migrations to apply` and exits 0. Startup therefore also runs `ensureSchemaUpToDate` in `backend/src/bootstrap/schemaGuard.ts`, which compares real columns via PRAGMA and auto-adds nullable columns plus replays their idempotent backfill. New nullable columns with data backfill must be registered in `KNOWN_BACKFILLS`; `backend/src/cli/repair-schema.ts` exposes `--check`/`--dry-run`/`--fix` for field use.
 - Keep `/api/excel/template` mounted directly in `app.ts`, retain the custom Vite `http-proxy-middleware` integration, and preserve the separate 2 MB JSON limit for signature confirmation.
 
 ## Build, Test, and Development Commands
@@ -45,7 +46,7 @@ Do not run multiple pnpm commands concurrently inside the same subproject; simul
 
 Use strict TypeScript, two-space indentation, semicolon-free formatting, and a 100-character preferred line width. Name Vue components in PascalCase, composables with a `use` prefix, and functions and variables in camelCase. Name tests `*.test.ts`. Add regression coverage for backend fixes and route-level behavior when practical. Frontend and end-to-end tests are not currently configured, so document manual UI verification.
 
-The v1.6.6 baseline passes 64 backend tests (7 files), backend compilation, backend production startup (`pnpm start`), frontend type checking, and frontend build. Existing frontend lint debt is 211 ESLint errors, largely historical explicit `any` usage in pages that predate v1.6.5. Do not introduce new violations, and distinguish baseline failures from changes made in the current task. There is currently no CI workflow.
+The v1.6.6 baseline passes 78 backend tests (8 files), backend compilation, backend production startup (`pnpm start`), frontend type checking, and frontend build. Existing frontend lint debt is 211 ESLint errors, largely historical explicit `any` usage in pages that predate v1.6.5. Do not introduce new violations, and distinguish baseline failures from changes made in the current task. There is currently no CI workflow.
 
 ## Commit, Review, and Security Guidelines
 

@@ -126,6 +126,8 @@ cp -r "$FRONTEND_DIR/dist/"* "$DEPLOY_DIR/frontend/dist/"
 cp "$ROOT_DIR/deploy/package-scripts/deploy.bat" "$DEPLOY_DIR/"
 cp "$ROOT_DIR/deploy/package-scripts/stop.bat" "$DEPLOY_DIR/"
 cp "$ROOT_DIR/deploy/package-scripts/restart.bat" "$DEPLOY_DIR/"
+cp "$ROOT_DIR/deploy/fix-tool/fix-database.bat" "$DEPLOY_DIR/" 2>/dev/null || true
+cp "$ROOT_DIR/deploy/fix-tool/README.txt" "$DEPLOY_DIR/fix-database-README.txt" 2>/dev/null || true
 cp "$ROOT_DIR/deploy/README.txt" "$DEPLOY_DIR/"
 cp "$ROOT_DIR/deploy/package-scripts/upgrade.bat" "$DEPLOY_DIR/" 2>/dev/null || true
 

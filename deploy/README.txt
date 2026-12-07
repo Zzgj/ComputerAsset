@@ -119,6 +119,12 @@
   A: 首次部署需等待数据库迁移完成;
      检查 backend\.env 中 JWT_SECRET 是否配置
 
+  Q: 资产列表能看到数据，但仪表盘 / 出入库记录空白或报错
+     （日志出现 SQLITE_ERROR: no such column: main.AssetRecord.xxx）
+  A: 这是数据库结构与程序不一致，通常是升级时没替换 backend\prisma
+     或恢复了旧库文件。双击运行 fix-database.bat 自动体检并修复，
+     详见 fix-database-README.txt 与 docs\troubleshooting\dashboard-no-data.md
+
   Q: 需要更新版本
   A: 在有网络的机器上重新运行 prepare.bat,
      将新的 deploy-package 覆盖到服务器, 再运行 deploy.bat

@@ -140,6 +140,32 @@ if errorlevel 1 (
 ) else (
     echo     [OK] Migration done
 )
+echo.
+echo [5b] Verify real database structure ...
+REM migrate deploy only compares the _prisma_migrations ledger. When the ledger
+REM says a migration was applied but the real database is missing a column, it
+REM prints "No pending migrations to apply" and exits 0, then the dashboard and
+REM records endpoints all return 500. Verify the real structure via PRAGMA here.
+if exist "%BACKEND_DIR%\dist\cli\repair-schema.js" (
+    REM DATABASE_URL uses a path relative to the process cwd (backend/).
+    REM Run inside backend so ./data/dev.db resolves to the real database.
+    pushd "%BACKEND_DIR%"
+    node "%BACKEND_DIR%\dist\cli\repair-schema.js" --fix 2>&1
+    set "SCHEMA_RC=!errorlevel!"
+    popd
+    if !SCHEMA_RC! neq 0 (
+        echo.
+        echo     [WARN] Database structure still differs from schema.prisma.
+        echo            Endpoints reading those columns will return 500.
+        echo            Fix manually, then run: node dist\cli\repair-schema.js --check
+        echo.
+        set /a FAIL+=1
+    ) else (
+        echo     [OK] Database structure verified
+    )
+) else (
+    echo     [WARN] dist\cli\repair-schema.js not found, skipping structure check
+)
 
 echo.
 echo -----------------------------------------------------------

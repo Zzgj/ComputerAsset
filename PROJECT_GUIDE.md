@@ -53,7 +53,7 @@ ComputerAsset/
 │       ├── composables/ useApi / useCountUp / useIdleTimer
 │       └── lib/        publicBaseUrl（二维码/签名链接地址）等
 ├── deploy/             prepare.bat/sh + package-scripts(deploy/stop/restart/upgrade.bat)
-├── tools/              upgrade_tool.py + dist/ComputerAsset升级工具.exe
+├── tools/              ops_tool.py + ops_core.py + dist/ComputerAsset运维工具.exe
 ├── start.bat/sh  stop.bat  restart.bat
 ├── AGENTS.md           项目约定（最权威，改代码前必读）
 └── README.md           功能清单 + 更新日志 + 部署说明
@@ -340,7 +340,7 @@ cd backend && pnpm prisma:migrate:deploy  # 生产期仅应用
 11. 版本号文案已统一为 v1.6.5（原 start.bat / start.sh 写 v1.4.5、deploy/README.txt 写 v1.6.2，已于 2026-12-03 修正）。
 12. `records.ts` 里 `check_out` 与 `pick_up` 双向都映射到同一 `in` 数组，是 v1.6.4「合并领用与出库」的有意为之，但筛选语义容易误解。
 13. `AssetRecordAction.transfer_undo` 枚举已定义但 `transfer-undo` 端点**刻意不写** `AssetRecord`（只在 `OperationLog` 记录，见提交 `cc36bbf`）。改撤销逻辑时不要「顺手补上流水」，会破坏时间线。
-14. `tools/` 下 Python 升级工具（`upgrade_tool.py`）与打包好的 exe 与主业务无关，独立维护。
+14. `tools/` 下 Python 运维工具（`ops_tool.py` GUI/CLI + `ops_core.py` 纯逻辑层，33 项自测见 `test_ops_core.py`）与打包好的 exe 与主业务无关，独立维护。该工具可直连 SQLite 完成检测/修复/升级，不依赖服务器 Node。
 
 ---
 

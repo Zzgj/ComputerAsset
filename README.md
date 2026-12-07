@@ -471,6 +471,12 @@ pnpm run start                    # 启动生产服务器（默认读取 fronten
 **数据迁移**
 - 新增迁移 `20261203090000_add_record_fault_description`：为 `AssetRecord` 添加 `faultDescription` 列，并按 `(assetId, startDate = actionDate)` 精确回填历史送修记录的故障描述；时间戳不一致的老数据保持为空，不做猜测匹配
 
+**部署修复（v1.6.6 补丁）**
+- 修复「部署后资产列表有数据、仪表盘与出入库记录全空」的问题：`prisma migrate deploy` 只比对 `_prisma_migrations` 账目，当账目显示迁移已应用、真实库却缺 `faultDescription` 列时会输出 `No pending migrations to apply` 并返回 0，部署脚本误判成功，随后所有全字段查询报 `SQLITE_ERROR: no such column`
+- 服务启动时新增结构自检：用 PRAGMA 对比真实列与 `schema.prisma`，缺可空列自动补列并重放该迁移的幂等回填（只处理 `IS NULL` 行，不覆盖新数据）；缺非空列只告警并打印可执行 SQL，不擅自写 NULL
+- 新增 `node dist/cli/repair-schema.js --check | --dry-run | --fix` 命令行，用于现场体检与修复；`deploy.bat` / `upgrade.bat` 在迁移后自动执行 `--fix` 校验，结构仍不一致时给出明确告警
+- 排障手册见 `docs/troubleshooting/dashboard-no-data.md`
+
 ### v1.6.5
 
 > 发布日期：2026-12-03 ｜ 本版本包含新功能开发 + 三轮对抗性代码审查修复

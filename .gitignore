@@ -1,4 +1,4 @@
-﻿# Dependencies
+# Dependencies
 node_modules/
 
 # Build output
@@ -60,7 +60,20 @@ frontend/.vite/
 # Python tools build artifacts
 tools/build/
 tools/__pycache__/
-tools/*.spec
+__pycache__/
+# PyInstaller spec 是可复现的打包配方，应当入库（否则只能靠记忆重建）
+!tools/*.spec
+# 交付用的运维工具 exe 随仓库分发（与 v1 惯例一致），便于直接取用
+!tools/dist/
+!tools/dist/*.exe
+
+# 临时验证产物
+tmp_*/
+tmp_*.py
+tmp_*.txt
+tmp_*.png
+tmp_*.bmp
+tmp_*.raw
 
 # Agent tool scratch output
 .meta_eco/
